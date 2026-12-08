@@ -284,7 +284,9 @@ function Topbar({ onMenu }) {
   const showBranch = !['merchant', 'rider'].includes(user.role);
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center gap-2 border-b border-line/70 bg-white/75 px-3 backdrop-blur-xl sm:gap-3 sm:px-6 print:hidden">
-      <button type="button" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 lg:hidden" onClick={onMenu} aria-label="Open menu"><Menu size={20} /></button>
+      {onMenu
+        ? <button type="button" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 lg:hidden" onClick={onMenu} aria-label="Open menu"><Menu size={20} /></button>
+        : <Link to="/" className="shrink-0"><Logo compact /></Link>}
       <GlobalSearch />
       <div className="ms-auto flex items-center gap-1.5">
         {showBranch && (
@@ -336,20 +338,22 @@ export default function AppLayout() {
   const synced = useData((s) => s.synced);
   const { pathname } = useLocation();
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  // Long forms get the whole width: no sidebar while adding or editing a customer account.
+  const focus = /^\/accounts\/customers\/(new|[^/]+\/edit)$/.test(pathname);
   return (
     <div className="flex min-h-screen">
       <WelcomeDoor />
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded focus:bg-primary focus:px-3 focus:py-2">Skip to content</a>
-      <Sidebar open={mobileOpen} onClose={() => setMobileOpen(false)} />
+      {!focus && <Sidebar open={mobileOpen} onClose={() => setMobileOpen(false)} />}
       <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar onMenu={() => setMobileOpen(true)} />
+        <Topbar onMenu={focus ? null : () => setMobileOpen(true)} />
         <main id="main" className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 px-3 py-4 sm:px-6 sm:py-6 lg:px-8">
           <Breadcrumbs />
           {/* Keyed by path so a crashed screen recovers when the user navigates away. */}
           <ErrorBoundary key={pathname}>
             <Suspense fallback={<PageSkeleton />}>
               {/* Screens wait for the first database load instead of flashing empty lists and zeros. */}
-              {synced ? <Outlet /> : <PageSkeleton label="Loading your data..." />}
+              {synced ? <Outlet /> : <PageSkeleton label="Loading your data" hint="Fetching shipments, customers and branches from the server. This only takes a moment." />}
             </Suspense>
           </ErrorBoundary>
         </main>

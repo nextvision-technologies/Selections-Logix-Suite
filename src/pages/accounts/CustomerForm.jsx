@@ -8,8 +8,8 @@ import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import clsx from 'clsx';
-import { Download, FileText, History, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
-import { Card, FileDropzone, PageHeader, PageSkeleton } from '../../components/ui/index.jsx';
+import { ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, FileText, History, KeyRound, Loader2, Plus, Save, Sparkles, Trash2, X } from 'lucide-react';
+import { Card, FileDropzone, PageHeader, PageSkeleton, Stepper } from '../../components/ui/index.jsx';
 import { FieldError } from '../../components/forms/EntityForm.jsx';
 import { RecordNotFound } from '../../components/layout/Fallbacks.jsx';
 import { useAuth } from '../../store/authStore.js';
@@ -25,7 +25,7 @@ import {
   isStrongPassword, normalizeIban, phoneInputProps, zCnicOptional, zEmailOptional, zPersonName, zPersonNameOptional, zPhone, zPhoneOptional,
 } from '../../utils/validation.js';
 import {
-  DOC_TYPES, RATE_CARDS, createUser, deleteCustomerDoc, docDownloadUrl, getCustomer, listBanks, listBranches,
+  DOC_TYPES, RATE_CARDS, createUser, deleteCustomerDoc, docDownloadUrl, findProfileByEmail, getCustomer, listBanks, listBranches,
   saveCustomer, uploadCustomerDoc, validateDoc,
 } from '../../lib/api.js';
 
@@ -161,6 +161,38 @@ function Field({ label, name, register, error, required, className, type = 'text
   );
 }
 
+/** 12-character password with upper, lower and digits; look-alike characters (0/O, 1/l/I) are left out. */
+function generatePassword() {
+  const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnpqrstuvwxyz', '23456789'];
+  const all = sets.join('');
+  const pick = (chars) => chars[crypto.getRandomValues(new Uint32Array(1))[0] % chars.length];
+  const out = [...sets.map(pick), ...Array.from({ length: 9 }, () => pick(all))];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out.join('');
+}
+
+const STEPS = [
+  {
+    title: 'Business & login',
+    desc: 'Who the customer is, the branch that serves them and the login they use to book parcels.',
+    fields: ['business_name', 'owner_name', 'cnic', 'ntn', 'phone', 'email', 'city', 'office_address', 'branch_id', 'login_password'],
+  },
+  {
+    title: 'Plans & addresses',
+    desc: 'What they ship, how they pay, their pricing terms and where riders collect parcels.',
+    fields: ['shipping_plans', 'payment_types', 'rate_card', 'discount_pct', 'credit_limit', 'status', 'kyc_status', 'notes', 'pickups'],
+  },
+  {
+    title: 'Contacts, bank & documents',
+    desc: 'Optional: people to call, the bank account for COD payouts and KYC documents.',
+    fields: ['contacts', 'banks'],
+  },
+];
+const LAST = STEPS.length - 1;
+
 const Select = ({ options, placeholder = 'Select...' }) => ({ id, className, ...reg }) => (
   <select id={id} className={className} {...reg}>
     <option value="">{placeholder}</option>
@@ -192,7 +224,7 @@ export function CustomerForm() {
   const [existingDocs, setExistingDocs] = useState([]);
   const [saving, setSaving] = useState(false);
 
-  const { register, control, handleSubmit, watch, reset, setValue, formState: { errors } } = useForm({ resolver: zodResolver(schema), defaultValues: EMPTY, mode: 'onTouched' });
+  const { register, control, handleSubmit, watch, reset, setValue, getValues, setError, trigger, formState: { errors } } = useForm({ resolver: zodResolver(schema), defaultValues: { ...EMPTY, create_login: !isEdit && isAdmin }, mode: 'onTouched' });
   const pickups = useFieldArray({ control, name: 'pickups' });
   const contacts = useFieldArray({ control, name: 'contacts' });
   const bankRows = useFieldArray({ control, name: 'banks' });
@@ -212,6 +244,7 @@ export function CustomerForm() {
           setExistingDocs(c.documents || []);
           base = fromDb(c);
         }
+        if (!isEdit && me.role === 'super_admin') base = { ...base, create_login: true };
         draft.setBase(base);
         const saved = draft.load();
         const files = await draft.loadFiles();
@@ -246,7 +279,7 @@ export function CustomerForm() {
     draft.clear();
     setPending([]);
     setRestoredAt(null);
-    reset(isEdit && record ? fromDb(record) : me.role === 'branch_manager' ? { ...EMPTY, branch_id: me.branchId } : EMPTY);
+    reset(isEdit && record ? fromDb(record) : me.role === 'branch_manager' ? { ...EMPTY, branch_id: me.branchId } : { ...EMPTY, create_login: isAdmin });
     toast.info('Draft discarded');
   };
 
@@ -263,6 +296,21 @@ export function CustomerForm() {
   const bankOptions = useMemo(() => banks.map((b) => ({ value: b.name, label: b.country === 'AE' ? `${b.name} (UAE)` : b.name })), [banks]);
   const branchOptions = branches.filter((b) => isAdmin || b.id === me.branchId).map((b) => ({ value: b.id, label: `${b.name} (${b.id})` }));
   const createLogin = watch('create_login');
+  const [showPassword, setShowPassword] = useState(false);
+  const loginEmail = watch('email');
+  const fillPassword = () => {
+    setValue('login_password', generatePassword(), { shouldValidate: true, shouldDirty: true });
+    setShowPassword(true);
+  };
+  const copyLogin = async () => {
+    const pw = getValues('login_password');
+    try {
+      await navigator.clipboard.writeText(`Email: ${getValues('email')}\nPassword: ${pw}`);
+      toast.success('Login details copied');
+    } catch {
+      toast.error('Could not copy. Select the password and copy it by hand.');
+    }
+  };
 
   const [preparing, setPreparing] = useState(''); // progress text while files are compressed
   const addFiles = async (files) => {
@@ -294,10 +342,56 @@ export function CustomerForm() {
     try { await deleteCustomerDoc(doc); setExistingDocs((d) => d.filter((x) => x.id !== doc.id)); toast.success('Document deleted'); } catch (e) { toast.error(e.message); }
   };
 
+  const [step, setStep] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const goTo = (i) => { setStep(i); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+
+  // Next checks only this step's fields. The login rules run here too: the form-wide rule only
+  // runs once every step is valid, which would be too late to tell the user on step 1.
+  const next = async () => {
+    const ok = await trigger(STEPS[step].fields, { shouldFocus: true });
+    let loginOk = true;
+    if (step === 0 && !isEdit && getValues('create_login')) {
+      const email = getValues('email');
+      if (!isEmail(email)) { setError('email', { type: 'login', message: 'Email is required to create a portal login' }); loginOk = false; }
+      if (!isStrongPassword(getValues('login_password'))) { setError('login_password', { type: 'login', message: PASSWORD_MESSAGE }); loginOk = false; }
+      if (ok && loginOk) {
+        setChecking(true);
+        try {
+          const taken = await findProfileByEmail(email);
+          if (taken) {
+            setError('email', { type: 'taken', message: `${email} already signs in as ${taken.full_name || 'another user'}. Use a different email, or untick "Create portal login now".` }, { shouldFocus: true });
+            loginOk = false;
+          }
+        } catch { /* the save checks again */ } finally { setChecking(false); }
+      }
+    }
+    if (ok && loginOk) goTo(Math.min(step + 1, LAST));
+    else toast.error('Please fix the highlighted fields');
+  };
+
+  // Saving with an error on another step opens that step.
+  const onInvalid = (errs) => {
+    const at = STEPS.findIndex((st) => st.fields.some((f) => errs[f]));
+    if (at >= 0 && at !== step) goTo(at);
+    toast.error('Please fix the highlighted fields');
+  };
+
   const onSubmit = async (v) => {
     setSaving(true);
     try {
       const { pickups: pk, contacts: ct, banks: bk, create_login: wantLogin, login_password: loginPassword, ...customer } = v;
+      // One email signs in one user. Check it before anything is saved, so a taken email
+      // never leaves a customer account behind without its login.
+      if (wantLogin && !isEdit) {
+        const taken = await findProfileByEmail(v.email);
+        if (taken) {
+          const message = `${v.email} already signs in as ${taken.full_name || 'another user'}. Use a different email, or untick "Create portal login now".`;
+          setError('email', { type: 'taken', message }, { shouldFocus: true });
+          toast.error(message);
+          return;
+        }
+      }
       const customerId = await saveCustomer({
         id: id || null,
         customer,
@@ -345,16 +439,26 @@ export function CustomerForm() {
   const err = (path) => path.split('.').reduce((o, k) => o?.[k], errors);
 
   return (
-    <form onSubmit={handleSubmit(onSubmit, () => toast.error('Please fix the highlighted fields'))} noValidate>
+    <form
+      noValidate
+      onSubmit={(e) => {
+        // A new account is only created from the last step; Enter on earlier steps moves on.
+        if (!isEdit && step < LAST) { e.preventDefault(); next(); return; }
+        handleSubmit(onSubmit, onInvalid)(e);
+      }}
+      className="mx-auto max-w-6xl"
+    >
       <PageHeader
         title={isEdit ? `Edit ${record.business_name}` : 'New Customer Account'}
-        subtitle={isEdit ? `Account ${record.account_no}` : returnTo ? 'After saving you go back to your booking with this customer selected.' : 'Business, pickup and return addresses, contacts, bank and documents'}
+        subtitle={isEdit ? `Account ${record.account_no}` : returnTo ? 'After saving you go back to your booking with this customer selected.' : 'Three short steps. Only the first two are required.'}
         actions={(
           <>
             <button type="button" className="btn-outline" onClick={() => navigate(-1)}>Cancel</button>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Save size={16} aria-hidden />} {isEdit ? 'Save changes' : 'Create account'}
-            </button>
+            {isEdit && (
+              <button type="submit" className="btn-primary" disabled={saving}>
+                {saving ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Save size={16} aria-hidden />} Save changes
+              </button>
+            )}
           </>
         )}
       />
@@ -365,102 +469,185 @@ export function CustomerForm() {
         </div>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-3">
-        <div className="space-y-4 xl:col-span-2">
-          <Card title="1. Customer account">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Business name" name="business_name" required register={register} error={errors.business_name} placeholder="e.g. Zaryab Fashion House" maxLength={120} />
-              <Field label="Owner name" name="owner_name" required register={register} error={errors.owner_name} maxLength={80} placeholder="Owner's full name, e.g. Ehtisham Malik" />
-              <Field label="CNIC" name="cnic" register={register} error={errors.cnic} placeholder="35202-1234567-1" inputMode="numeric" maxLength={15} format={formatCnic} />
-              <Field label="NTN" name="ntn" register={register} error={errors.ntn} placeholder="1234567-8" inputMode="numeric" maxLength={15} format={cleanNtnInput} />
-              <Field label="Phone #" name="phone" required register={register} error={errors.phone} {...phoneInputProps} format={cleanPhoneInput} />
-              <Field label="Email" name="email" register={register} error={errors.email} type="email" maxLength={254} placeholder="name@company.com" />
-              <Field label="City" name="city" register={register} error={errors.city}>{Select({ options: CITY_NAMES })}</Field>
-              <Field label="Office address" name="office_address" register={register} error={errors.office_address} className="sm:col-span-2" placeholder="Office no., building, street, area, e.g. Office 7, Main Boulevard, Gulberg III" maxLength={250} />
-              <Field label="Branch" name="branch_id" required register={register} error={errors.branch_id}>
-                {(p) => (isAdmin
-                  ? <select {...p}><option value="">Select...</option>{branchOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
-                  // Branch managers always add customers to their own branch.
-                  : <><input type="hidden" {...p} /><input className="input" readOnly value={branchOptions[0]?.label || me.branchId || ''} aria-label="Branch" /></>)}
-              </Field>
-              <fieldset className="sm:col-span-2">
-                <legend className="label">Shipping plan<span className="text-danger"> *</span> <span className="font-normal text-ink-muted">(choose one or more; bookings use it automatically)</span></legend>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {SHIPPING_PLANS.map((pl) => {
-                    const on = (watch('shipping_plans') || []).includes(pl.value);
-                    return (
-                      <label key={pl.value} className={clsx('flex cursor-pointer gap-2 rounded-lg border p-3 text-sm', on ? 'border-primary-hover bg-primary-light' : 'border-line hover:bg-surface', errors.shipping_plans && !on && 'border-danger')}>
-                        <input type="checkbox" value={pl.value} className="mt-0.5 h-4 w-4 shrink-0 accent-primary-hover" {...register('shipping_plans')} />
-                        <span><span className="block font-semibold">{pl.label}</span><span className="text-xs text-ink-muted">{pl.hint}</span></span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <FieldError message={errors.shipping_plans?.message} />
-              </fieldset>
-              <fieldset className="sm:col-span-2">
-                <legend className="label">Payment type<span className="text-danger"> *</span> <span className="font-normal text-ink-muted">(choose one or more; bookings offer only these)</span></legend>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {PAYMENT_TERMS.map((t) => {
-                    const on = (watch('payment_types') || []).includes(t.value);
-                    return (
-                      <label key={t.value} className={clsx('flex cursor-pointer gap-2 rounded-lg border p-3 text-sm', on ? 'border-primary-hover bg-primary-light' : 'border-line hover:bg-surface', errors.payment_types && !on && 'border-danger')}>
-                        <input type="checkbox" value={t.value} className="mt-0.5 h-4 w-4 shrink-0 accent-primary-hover" {...register('payment_types')} />
-                        <span><span className="block font-semibold">{t.label}</span><span className="text-xs text-ink-muted">{t.hint}</span></span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <FieldError message={errors.payment_types?.message} />
-                {(watch('payment_types') || []).includes('credit') && !(Number(watch('credit_limit')) > 0) && (
-                  <p className="mt-1 text-xs text-danger">Credit needs a credit limit above 0 under Account terms, or credit bookings will be refused.</p>
-                )}
-              </fieldset>
-            </div>
-          </Card>
+      <div className="card mb-4 px-4 py-3 sm:px-6"><Stepper steps={STEPS.map((st) => st.title)} current={step} onStepClick={goTo} /></div>
+      <div className="mb-4 px-1">
+        <p className="eyebrow">Step {step + 1} of {STEPS.length}</p>
+        <h2 className="mt-1 text-xl text-ink">{STEPS[step].title}</h2>
+        <p className="text-sm text-ink-muted">{STEPS[step].desc}</p>
+      </div>
 
-          <Card
-            title="2. Pickup & return addresses"
-            actions={<button type="button" className="btn-outline btn-sm" onClick={() => pickups.append(blankPickup(watch('city')))}><Plus size={14} aria-hidden /> Add pickup address</button>}
-          >
-            <FieldError message={errors.pickups?.message || errors.pickups?.root?.message} />
-            <div className="space-y-4">
-              {pickups.fields.map((f, i) => {
-                const same = watch(`pickups.${i}.return_same_as_pickup`);
-                return (
-                  <fieldset key={f.id} className="rounded-xl border border-line p-3">
-                    <legend className="flex items-center gap-2 px-1 text-xs font-semibold text-ink-muted">
-                      Pickup {i + 1}{i === 0 && <span className="rounded-full bg-primary-light px-2 py-0.5 text-[10px] text-primary-dark">Default</span>}
-                    </legend>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <Field label="Label" name={`pickups.${i}.label`} register={register} error={err(`pickups.${i}.label`)} placeholder="e.g. Main warehouse" />
-                      <Field label="City" name={`pickups.${i}.city`} required register={register} error={err(`pickups.${i}.city`)}>{Select({ options: CITY_NAMES })}</Field>
-                      <Field label="Pickup address" name={`pickups.${i}.address`} required register={register} error={err(`pickups.${i}.address`)} className="sm:col-span-2" placeholder="Where the rider collects parcels: shop / warehouse, street, area" maxLength={250} />
-                      <Field label="Contact person" name={`pickups.${i}.contact_name`} register={register} error={err(`pickups.${i}.contact_name`)} placeholder="Who hands over parcels (optional)" maxLength={80} />
-                      <Field label="Phone #" name={`pickups.${i}.phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.phone`)} />
-                      <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                        <input type="checkbox" className="h-4 w-4 accent-primary-hover" {...register(`pickups.${i}.return_same_as_pickup`)} />
-                        Return address is the same as this pickup address
-                      </label>
-                      {!same && (
-                        <>
-                          <Field label="Return address" name={`pickups.${i}.return_address`} required register={register} error={err(`pickups.${i}.return_address`)} className="sm:col-span-2" placeholder="Where returned (RTO) parcels go back to" maxLength={250} />
-                          <Field label="Return city" name={`pickups.${i}.return_city`} required register={register} error={err(`pickups.${i}.return_city`)}>{Select({ options: CITY_NAMES })}</Field>
-                          <Field label="Return phone #" name={`pickups.${i}.return_phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.return_phone`)} />
-                        </>
-                      )}
-                    </div>
-                    {pickups.fields.length > 1 && (
-                      <button type="button" className="btn-ghost btn-sm mt-2 text-danger" onClick={() => pickups.remove(i)}><Trash2 size={14} aria-hidden /> Remove</button>
+      {step === 0 && (
+        <div className="animate-fade-up space-y-4">
+          <Card title="Business details">
+            <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Business name" name="business_name" required register={register} error={errors.business_name} placeholder="e.g. Zaryab Fashion House" maxLength={120} />
+                <Field label="Owner name" name="owner_name" required register={register} error={errors.owner_name} maxLength={80} placeholder="Owner's full name, e.g. Ehtisham Malik" />
+                <Field label="CNIC" name="cnic" register={register} error={errors.cnic} placeholder="35202-1234567-1" inputMode="numeric" maxLength={15} format={formatCnic} />
+                <Field label="NTN" name="ntn" register={register} error={errors.ntn} placeholder="1234567-8" inputMode="numeric" maxLength={15} format={cleanNtnInput} />
+                <Field label="Phone #" name="phone" required register={register} error={errors.phone} {...phoneInputProps} format={cleanPhoneInput} />
+                <Field label={createLogin && !isEdit ? 'Email (used to sign in)' : 'Email'} name="email" required={createLogin && !isEdit} register={register} error={errors.email} type="email" maxLength={254} placeholder="name@company.com" autoComplete="off" />
+                {!isEdit && isAdmin && (
+                  <div className="rounded-2xl border border-primary/50 bg-primary-light/40 p-4 sm:col-span-2">
+                    <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
+                      <input type="checkbox" className="h-4 w-4 accent-primary-hover" {...register('create_login')} />
+                      <KeyRound size={16} className="text-primary-dark" aria-hidden />
+                      Create portal login now
+                    </label>
+                    <p className="mt-1 ps-[26px] text-xs text-ink-muted">The customer signs in with the Email above and this password to book and track parcels. No confirmation email is sent.</p>
+                    {createLogin && (
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <p className="label">Login email</p>
+                          <p className={clsx('input truncate bg-white/70', !loginEmail && 'text-ink-muted')}>{loginEmail || 'Enter the Email above'}</p>
+                        </div>
+                        <div>
+                          <label htmlFor="cf-login_password" className="label">Password<span className="text-danger"> *</span></label>
+                          <div className="relative">
+                            <input
+                              id="cf-login_password"
+                              type={showPassword ? 'text' : 'password'}
+                              className={clsx('input pe-[104px] font-mono', errors.login_password && 'input-error')}
+                              placeholder="8+ characters, a letter and a number"
+                              maxLength={72}
+                              autoComplete="new-password"
+                              aria-invalid={!!errors.login_password}
+                              {...register('login_password')}
+                            />
+                            {/* mousedown keeps focus where it is: otherwise the field being left re-validates, its
+                              error line disappears and the button moves away before the click lands. */}
+                          <span className="absolute inset-y-0 end-1 flex items-center gap-0.5" onMouseDown={(e) => e.preventDefault()}>
+                              <button type="button" className="rounded-lg p-1.5 text-ink-muted hover:bg-slate-100 hover:text-ink" onClick={() => setShowPassword((x) => !x)} aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide' : 'Show'}>
+                                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                              </button>
+                              <button type="button" className="rounded-lg p-1.5 text-ink-muted hover:bg-slate-100 hover:text-ink" onClick={fillPassword} aria-label="Generate a strong password" title="Generate"><Sparkles size={16} /></button>
+                              <button type="button" className="rounded-lg p-1.5 text-ink-muted hover:bg-slate-100 hover:text-ink disabled:opacity-40" onClick={copyLogin} disabled={!watch('login_password')} aria-label="Copy email and password" title="Copy"><Copy size={16} /></button>
+                            </span>
+                          </div>
+                          <FieldError message={errors.login_password?.message} />
+                        </div>
+                      </div>
                     )}
-                  </fieldset>
-                );
-              })}
+                  </div>
+                )}
+                <Field label="City" name="city" register={register} error={errors.city}>{Select({ options: CITY_NAMES })}</Field>
+                <Field label="Office address" name="office_address" register={register} error={errors.office_address} className="sm:col-span-2" placeholder="Office no., building, street, area, e.g. Office 7, Main Boulevard, Gulberg III" maxLength={250} />
+                <Field label="Branch" name="branch_id" required register={register} error={errors.branch_id}>
+                  {(p) => (isAdmin
+                    ? <select {...p}><option value="">Select...</option>{branchOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+                    // Branch managers always add customers to their own branch.
+                    : <><input type="hidden" {...p} /><input className="input" readOnly value={branchOptions[0]?.label || me.branchId || ''} aria-label="Branch" /></>)}
+                </Field>
             </div>
           </Card>
+          {isEdit && record.login && (
+            <Card title="Portal login"><p className="text-sm">{record.login.email}</p><p className="text-xs text-ink-muted">{record.login.status}</p></Card>
+          )}
+        </div>
+      )}
 
+      {step === 1 && (
+        <div className="grid animate-fade-up items-start gap-4 lg:grid-cols-3">
+          <div className="space-y-4 lg:col-span-2">
+            <Card title="Shipping plan & payment">
+              <div className="grid gap-5">
+                <fieldset className="sm:col-span-2">
+                  <legend className="label">Shipping plan<span className="text-danger"> *</span> <span className="font-normal text-ink-muted">(choose one or more; bookings use it automatically)</span></legend>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    {SHIPPING_PLANS.map((pl) => {
+                      const on = (watch('shipping_plans') || []).includes(pl.value);
+                      return (
+                        <label key={pl.value} className={clsx('flex cursor-pointer gap-2 rounded-lg border p-3 text-sm', on ? 'border-primary-hover bg-primary-light' : 'border-line hover:bg-surface', errors.shipping_plans && !on && 'border-danger')}>
+                          <input type="checkbox" value={pl.value} className="mt-0.5 h-4 w-4 shrink-0 accent-primary-hover" {...register('shipping_plans')} />
+                          <span><span className="block font-semibold">{pl.label}</span><span className="text-xs text-ink-muted">{pl.hint}</span></span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <FieldError message={errors.shipping_plans?.message} />
+                </fieldset>
+                <fieldset className="sm:col-span-2">
+                  <legend className="label">Payment type<span className="text-danger"> *</span> <span className="font-normal text-ink-muted">(choose one or more; bookings offer only these)</span></legend>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    {PAYMENT_TERMS.map((t) => {
+                      const on = (watch('payment_types') || []).includes(t.value);
+                      return (
+                        <label key={t.value} className={clsx('flex cursor-pointer gap-2 rounded-lg border p-3 text-sm', on ? 'border-primary-hover bg-primary-light' : 'border-line hover:bg-surface', errors.payment_types && !on && 'border-danger')}>
+                          <input type="checkbox" value={t.value} className="mt-0.5 h-4 w-4 shrink-0 accent-primary-hover" {...register('payment_types')} />
+                          <span><span className="block font-semibold">{t.label}</span><span className="text-xs text-ink-muted">{t.hint}</span></span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <FieldError message={errors.payment_types?.message} />
+                  {(watch('payment_types') || []).includes('credit') && !(Number(watch('credit_limit')) > 0) && (
+                    <p className="mt-1 text-xs text-danger">Credit needs a credit limit above 0 under Account terms, or credit bookings will be refused.</p>
+                  )}
+                </fieldset>
+              </div>
+            </Card>
+            <Card
+              title="Pickup & return addresses"
+              actions={<button type="button" className="btn-outline btn-sm" onClick={() => pickups.append(blankPickup(watch('city')))}><Plus size={14} aria-hidden /> Add pickup address</button>}
+            >
+              <FieldError message={errors.pickups?.message || errors.pickups?.root?.message} />
+              <div className="space-y-4">
+                {pickups.fields.map((f, i) => {
+                  const same = watch(`pickups.${i}.return_same_as_pickup`);
+                  return (
+                    <fieldset key={f.id} className="rounded-xl border border-line p-3">
+                      <legend className="flex items-center gap-2 px-1 text-xs font-semibold text-ink-muted">
+                        Pickup {i + 1}{i === 0 && <span className="rounded-full bg-primary-light px-2 py-0.5 text-[10px] text-primary-dark">Default</span>}
+                      </legend>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="Label" name={`pickups.${i}.label`} register={register} error={err(`pickups.${i}.label`)} placeholder="e.g. Main warehouse" />
+                        <Field label="City" name={`pickups.${i}.city`} required register={register} error={err(`pickups.${i}.city`)}>{Select({ options: CITY_NAMES })}</Field>
+                        <Field label="Pickup address" name={`pickups.${i}.address`} required register={register} error={err(`pickups.${i}.address`)} className="sm:col-span-2" placeholder="Where the rider collects parcels: shop / warehouse, street, area" maxLength={250} />
+                        <Field label="Contact person" name={`pickups.${i}.contact_name`} register={register} error={err(`pickups.${i}.contact_name`)} placeholder="Who hands over parcels (optional)" maxLength={80} />
+                        <Field label="Phone #" name={`pickups.${i}.phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.phone`)} />
+                        <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                          <input type="checkbox" className="h-4 w-4 accent-primary-hover" {...register(`pickups.${i}.return_same_as_pickup`)} />
+                          Return address is the same as this pickup address
+                        </label>
+                        {!same && (
+                          <>
+                            <Field label="Return address" name={`pickups.${i}.return_address`} required register={register} error={err(`pickups.${i}.return_address`)} className="sm:col-span-2" placeholder="Where returned (RTO) parcels go back to" maxLength={250} />
+                            <Field label="Return city" name={`pickups.${i}.return_city`} required register={register} error={err(`pickups.${i}.return_city`)}>{Select({ options: CITY_NAMES })}</Field>
+                            <Field label="Return phone #" name={`pickups.${i}.return_phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.return_phone`)} />
+                          </>
+                        )}
+                      </div>
+                      {pickups.fields.length > 1 && (
+                        <button type="button" className="btn-ghost btn-sm mt-2 text-danger" onClick={() => pickups.remove(i)}><Trash2 size={14} aria-hidden /> Remove</button>
+                      )}
+                    </fieldset>
+                  );
+                })}
+              </div>
+            </Card>
+          </div>
+          <div className="space-y-4 lg:sticky lg:top-20">
+            <Card title="Account terms">
+              <div className="grid gap-3">
+                <Field label="Rate card" name="rate_card" register={register} error={errors.rate_card}>{(p) => <select {...p}>{RATE_CARDS.map((r) => <option key={r}>{r}</option>)}</select>}</Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Discount %" name="discount_pct" type="number" step="0.5" register={register} error={errors.discount_pct} />
+                  <Field label="Credit limit (PKR)" name="credit_limit" type="number" register={register} error={errors.credit_limit} />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Status" name="status" register={register} error={errors.status}>{(p) => <select {...p}>{['Active', 'Inactive', 'Suspended'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
+                  <Field label="KYC" name="kyc_status" register={register} error={errors.kyc_status}>{(p) => <select {...p}>{['Pending', 'Verified', 'Rejected'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
+                </div>
+                <Field label="Notes" name="notes" register={register} error={errors.notes}>{(p) => <textarea rows={3} {...p} />}</Field>
+              </div>
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className="animate-fade-up space-y-4">
           <Card
-            title="3. Points of contact (POC)"
+            title="Points of contact (POC)"
             actions={<button type="button" className="btn-outline btn-sm" onClick={() => contacts.append(blankContact())}><Plus size={14} aria-hidden /> Add POC</button>}
           >
             {!contacts.fields.length && <p className="text-sm text-ink-muted">No contacts added. The owner is contacted by default.</p>}
@@ -476,9 +663,8 @@ export function CustomerForm() {
               ))}
             </div>
           </Card>
-
           <Card
-            title="4. Bank accounts"
+            title="Bank accounts"
             actions={bankRows.fields.length < MAX_BANKS && (
               <button type="button" className="btn-outline btn-sm" onClick={() => bankRows.append({ bank_name: '', account_title: '', iban: '' })}><Plus size={14} aria-hidden /> Add bank account</button>
             )}
@@ -525,8 +711,7 @@ export function CustomerForm() {
             <FieldError message={errors.banks?.message || errors.banks?.root?.message} />
             <p className="mt-2 text-xs text-ink-muted">Up to {MAX_BANKS} accounts. The first one receives COD payouts; remove it and the next one becomes primary. A blank account is ignored.</p>
           </Card>
-
-          <Card title="5. Documents (CNIC, cheque, NTN...)">
+          <Card title="Documents (CNIC, cheque, NTN...)">
             <div className="mb-3 grid gap-3 sm:grid-cols-[200px_1fr]">
               <div>
                 <label htmlFor="doc-type" className="label">Document type</label>
@@ -571,55 +756,22 @@ export function CustomerForm() {
             )}
           </Card>
         </div>
+      )}
 
-        <div className="space-y-4">
-          <Card title="Account terms">
-            <div className="grid gap-3">
-              <Field label="Rate card" name="rate_card" register={register} error={errors.rate_card}>{(p) => <select {...p}>{RATE_CARDS.map((r) => <option key={r}>{r}</option>)}</select>}</Field>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Discount %" name="discount_pct" type="number" step="0.5" register={register} error={errors.discount_pct} />
-                <Field label="Credit limit (PKR)" name="credit_limit" type="number" register={register} error={errors.credit_limit} />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Status" name="status" register={register} error={errors.status}>{(p) => <select {...p}>{['Active', 'Inactive', 'Suspended'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
-                <Field label="KYC" name="kyc_status" register={register} error={errors.kyc_status}>{(p) => <select {...p}>{['Pending', 'Verified', 'Rejected'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
-              </div>
-              <Field label="Notes" name="notes" register={register} error={errors.notes}>{(p) => <textarea rows={3} {...p} />}</Field>
-            </div>
-          </Card>
-
-          {!isEdit && isAdmin && (
-            <Card title="Portal login">
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" className="h-4 w-4 accent-primary-hover" {...register('create_login')} />
-                Create a login so this customer can book and track parcels
-              </label>
-              {createLogin && (
-                <div className="mt-3 grid gap-3">
-                  <div>
-                    <p className="label">Login email</p>
-                    <p className={clsx('input bg-surface', !watch('email') && 'text-ink-muted')}>{watch('email') || 'Enter the Email in section 1'}</p>
-                    <p className="mt-1 text-xs text-ink-muted">Uses the customer&apos;s Email above. No confirmation email is sent; the login works straight away.</p>
-                  </div>
-                  <Field label="Password" name="login_password" type="password" required placeholder="8+ characters, a letter and a number" maxLength={72} register={register} error={errors.login_password} autoComplete="new-password" />
-                  <p className="text-xs text-ink-muted">Share the email and password with the customer. You can reset the password later from Users & Roles.</p>
-                </div>
-              )}
-            </Card>
-          )}
-          {isEdit && record.login && (
-            <Card title="Portal login"><p className="text-sm">{record.login.email}</p><p className="text-xs text-ink-muted">{record.login.status}</p></Card>
-          )}
-        </div>
-      </div>
-
-      {/* Same actions at the bottom, so a long form can be saved without scrolling back up. */}
-      <div className="sticky bottom-0 z-10 -mx-3 mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-white/95 px-3 py-3 backdrop-blur sm:-mx-5 sm:px-5">
+      {/* One action bar for every step: back, then next or create. */}
+      <div className="sticky bottom-0 z-10 mt-6 flex flex-wrap items-center justify-end gap-2 rounded-2xl border border-line bg-white/95 px-4 py-3 shadow-lift backdrop-blur sm:px-5">
         <p className="me-auto hidden text-xs text-ink-muted sm:block">Required fields are marked <span className="text-danger">*</span></p>
-        <button type="button" className="btn-outline" onClick={() => navigate(-1)}>Cancel</button>
-        <button type="submit" className="btn-primary" disabled={saving}>
-          {saving ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Save size={16} aria-hidden />} {isEdit ? 'Save changes' : 'Create account'}
-        </button>
+        {step > 0 && <button type="button" className="btn-outline" onClick={() => goTo(step - 1)}><ChevronLeft size={16} aria-hidden /> Back</button>}
+        {step < LAST && (
+          <button type={isEdit ? 'button' : 'submit'} className={isEdit ? 'btn-outline' : 'btn-primary'} onClick={isEdit ? next : undefined} disabled={checking}>
+            {checking ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null} Next: {STEPS[step + 1].title} <ChevronRight size={16} aria-hidden />
+          </button>
+        )}
+        {(isEdit || step === LAST) && (
+          <button type="submit" className="btn-primary" disabled={saving}>
+            {saving ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Save size={16} aria-hidden />} {isEdit ? 'Save changes' : 'Create account'}
+          </button>
+        )}
       </div>
     </form>
   );

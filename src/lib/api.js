@@ -29,6 +29,14 @@ export async function fetchMyProfile(userId) {
 /** Basic profile rows (for the operations store). */
 export const listProfiles = () => listAll(T.profiles, [Query.orderAsc('full_name')]);
 
+/** The user who already signs in with this email, or null. Lets a form refuse a taken email before saving anything. */
+export async function findProfileByEmail(email) {
+  const value = String(email || '').trim().toLowerCase();
+  if (!value) return null;
+  const [row] = await listAll(T.profiles, [Query.equal('email', value), Query.limit(1)]);
+  return row || null;
+}
+
 // ---------------------------------------------------------------- users (Super Admin)
 export async function listUsers() {
   const [profiles, branches, staff, riders, customers] = await Promise.all([

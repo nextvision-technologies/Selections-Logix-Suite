@@ -115,20 +115,33 @@ export function Skeleton({ className }) {
   return <div className={clsx('animate-pulse rounded-lg bg-slate-200/80', className)} />;
 }
 
-export function PageSkeleton({ label }) {
+/**
+ * Full-area loader used while a screen or its data loads: the logo inside a spinning ring,
+ * a clear title, a hint and a moving bar, centred so the page never looks blank.
+ */
+export function PageSkeleton({ label = 'Loading', hint = 'Fetching the latest data. This only takes a moment.' }) {
   return (
-    <div className="space-y-4" role="status" aria-label={label || 'Loading'}>
-      {label && (
-        <p className="flex items-center gap-2 text-sm font-medium text-ink-muted">
-          <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-primary-hover" aria-hidden />
-          {label}
-        </p>
-      )}
-      <Skeleton className="h-7 w-56" />
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-28 rounded-2xl" />)}
+    <div className="flex min-h-[62vh] animate-fade-in items-center justify-center px-4 py-10" role="status" aria-live="polite" aria-label={label}>
+      <div className="w-full max-w-md text-center">
+        <div className="relative mx-auto mb-7 h-28 w-28">
+          {/* Soft glow, a faint track and the spinning arc. */}
+          <span aria-hidden className="absolute inset-2 rounded-full bg-primary/25 blur-2xl" />
+          <span aria-hidden className="absolute inset-0 rounded-full border-[5px] border-slate-200/80" />
+          <span aria-hidden className="absolute inset-0 animate-spin rounded-full border-[5px] border-transparent border-r-amber-300 border-t-primary-hover [animation-duration:900ms]" />
+          <span className="absolute inset-[18px] flex items-center justify-center rounded-full bg-white shadow-lift ring-1 ring-line">
+            <svg viewBox="0 0 32 32" className="h-11 w-11" aria-hidden>
+              <rect width="32" height="32" rx="9" fill="#DC2626" />
+              <path d="M8 11l8-4 8 4v10l-8 4-8-4z" fill="#FACC15" />
+              <path d="M8 11l8 4 8-4M16 15v10" stroke="#111827" strokeWidth="1.5" fill="none" />
+            </svg>
+          </span>
+        </div>
+        <p className="font-brand text-2xl font-bold tracking-tight text-ink sm:text-[28px]">{label.replace(/\.+$/, '')}<span className="inline-block w-6 text-start [animation:busy-dots_1.4s_steps(4)_infinite]" aria-hidden>...</span></p>
+        <p className="mx-auto mt-2 max-w-sm text-sm text-ink-muted sm:text-[15px]">{hint}</p>
+        <div className="mx-auto mt-7 h-1.5 w-56 overflow-hidden rounded-full bg-slate-200/80">
+          <div className="h-full w-1/3 rounded-full bg-gradient-to-r from-primary via-amber-400 to-primary-hover [animation:busy-slide_1.2s_ease-in-out_infinite]" />
+        </div>
       </div>
-      <Skeleton className="h-72 rounded-2xl" />
     </div>
   );
 }
