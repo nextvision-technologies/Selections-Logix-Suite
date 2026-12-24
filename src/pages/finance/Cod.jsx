@@ -152,7 +152,7 @@ function PayoutStatement({ payout: p, merchant, txns }) {
   return (
     <Sheet size="a4" autoHeight className="p-8 text-sm">
       <div className="mb-5 flex justify-between border-b-2 border-[#FACC15] pb-3">
-        <div><p className="text-base font-bold">Selections Logix Suite</p><p className="text-xs text-gray-500">Payout statement</p></div>
+        <div><p className="text-base font-bold">Niazi Cargo &amp; Logistic</p><p className="text-xs text-gray-500">Payout statement</p></div>
         <div className="text-end"><p className="font-bold">{p.id}</p><p className="text-xs text-gray-500">{fmtDate(p.createdAt)}</p></div>
       </div>
       <p className="font-semibold">{merchant?.name}</p>
@@ -166,6 +166,7 @@ function PayoutStatement({ payout: p, merchant, txns }) {
         <div className="flex justify-between"><span>Less shipping</span><span>-{fmtCurrency(p.shipping)}</span></div>
         <div className="flex justify-between"><span>Less COD fee</span><span>-{fmtCurrency(p.codFee)}</span></div>
         <div className="flex justify-between"><span>Less returns</span><span>-{fmtCurrency(p.returns)}</span></div>
+        {p.wht > 0 && <div className="flex justify-between"><span>Less withholding tax</span><span>-{fmtCurrency(p.wht)}</span></div>}
         <div className="flex justify-between border-t border-gray-300 pt-1 font-bold"><span>Net payable</span><span>{fmtCurrency(p.net)}</span></div>
       </div>
       {p.reference && <p className="mt-4 text-xs">Payment reference: {p.reference}, paid {fmtDate(p.paidAt)}</p>}
@@ -225,7 +226,7 @@ export function PayoutManagement() {
           { key: 'merchant', header: 'Merchant', value: (p) => lookups.merchantName(p.merchantId) },
           { key: 'shipments', header: 'Parcels', align: 'right' },
           { key: 'gross', header: 'Gross', align: 'right', render: (p) => money(p.gross) },
-          { key: 'ded', header: 'Deductions', align: 'right', value: (p) => p.shipping + p.codFee + p.returns, render: (p) => money(p.shipping + p.codFee + p.returns) },
+          { key: 'ded', header: 'Deductions', align: 'right', value: (p) => p.shipping + p.codFee + p.returns + (p.wht || 0), render: (p) => money(p.shipping + p.codFee + p.returns + (p.wht || 0)) },
           { key: 'net', header: 'Net', align: 'right', render: (p) => <b>{money(p.net)}</b> },
           { key: 'createdAt', header: 'Created', render: (p) => fmtDate(p.createdAt), exportValue: (p) => fmtDate(p.createdAt) },
           { key: 'status', header: 'Status', render: (p) => <StatusBadge status={p.status} />, value: (p) => p.status },
@@ -240,7 +241,7 @@ export function PayoutManagement() {
             <KV label="Batch">{openP.batch}</KV>
             <KV label="Reference">{openP.reference}</KV>
           </dl>
-          {[['Gross COD', openP.gross], ['Shipping', -openP.shipping], ['COD fee', -openP.codFee], ['Returns', -openP.returns]].map(([l, v]) => <div key={l} className="flex justify-between py-1 text-sm"><span className="text-ink-muted">{l}</span><span className="tabular-nums">{money(v)}</span></div>)}
+          {[['Gross COD', openP.gross], ['Shipping', -openP.shipping], ['COD fee', -openP.codFee], ['Returns', -openP.returns], ...(openP.wht ? [['Withholding tax', -openP.wht]] : [])].map(([l, v]) => <div key={l} className="flex justify-between py-1 text-sm"><span className="text-ink-muted">{l}</span><span className="tabular-nums">{money(v)}</span></div>)}
           <div className="mt-1 flex justify-between border-t border-line pt-2 font-bold"><span>Net</span><span>{money(openP.net)}</span></div>
           <p className="label mt-4">Parcels</p>
           <ul className="divide-y divide-line rounded-lg border border-line">

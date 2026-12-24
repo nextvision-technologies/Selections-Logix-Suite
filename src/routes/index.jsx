@@ -29,6 +29,13 @@ const acctCust = () => import('../pages/accounts/Customers.jsx');
 
 export const LoginPage = lazy(() => import('../pages/auth/Login.jsx'));
 export const TrackPage = lazy(() => import('../pages/shipments/Track.jsx'));
+// Public website (no login).
+const pub = () => import('../pages/public/index.jsx');
+export const PublicLayout = lazy(() => import('../pages/public/PublicLayout.jsx'));
+export const PublicHome = named(pub, 'PublicHome');
+export const PublicFlow = named(pub, 'PublicFlow');
+export const PublicAbout = named(pub, 'PublicAbout');
+export const PublicContact = named(pub, 'PublicContact');
 
 const NOT_MERCHANT = ['super_admin', 'branch_manager', 'warehouse'];
 const BOOKERS = ['super_admin', 'branch_manager', 'merchant'];

@@ -1,8 +1,7 @@
 // Public tracking page: no login. Deliberately hides merchant, money and full phone details.
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { PackageSearch, Search } from 'lucide-react';
-import { Logo } from '../../components/layout/AppLayout.jsx';
 import { EmptyState, StatusBadge, Stepper, Timeline } from '../../components/ui/index.jsx';
 import { useData } from '../../store/dataStore.js';
 import { trackShipment } from '../../lib/api.js';
@@ -28,22 +27,26 @@ export default function Track() {
     return () => { live = false; };
   }, [awb, local]);
   const s = local || (remote.awb === awb ? remote.shipment : null);
-  const loading = !local && remote.loading;
+  // Until the answer for this number arrives it is still loading, so "not found" never flashes first.
+  const loading = Boolean(awb) && !local && (remote.loading || remote.awb !== awb);
 
   const stepIdx = s ? HAPPY_PATH.indexOf(s.status) : -1;
   const lastHappy = s ? (stepIdx >= 0 ? stepIdx : [...s.events].reverse().map((e) => HAPPY_PATH.indexOf(e.status)).find((i) => i >= 0) ?? 0) : 0;
 
   return (
-    <div className="min-h-screen bg-surface">
-      <header className="flex items-center justify-between border-b border-line bg-white px-4 py-3">
-        <Link to="/"><Logo /></Link>
-      </header>
-      <main className="mx-auto max-w-2xl p-4">
-        <h1 className="mb-3 mt-4 text-center text-2xl font-bold">Track your shipment</h1>
-        <form className="mb-5 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (code.trim()) navigate(`/track/${code.trim().toUpperCase()}`); }}>
-          <input aria-label="Enter tracking number" className="input font-mono" placeholder="Enter tracking number" value={code} onChange={(e) => setCode(e.target.value)} />
-          <button type="submit" className="btn-primary"><Search size={15} aria-hidden /> Track</button>
-        </form>
+    <div className="bg-surface">
+      <section className="relative overflow-hidden bg-gradient-to-br from-[#991B1B] via-[#7F1D1D] to-[#450A0A] text-white">
+        <div aria-hidden className="absolute inset-0 bg-[radial-gradient(rgba(255,255,255,.08)_1px,transparent_1px)] [background-size:22px_22px]" />
+        <div className="relative mx-auto max-w-2xl px-4 pb-16 pt-12 text-center sm:pt-16">
+          <h1 className="text-3xl text-white sm:text-4xl">Track your shipment</h1>
+          <p className="mt-2 text-red-100">Enter the tracking number printed on your label.</p>
+          <form className="mx-auto mt-6 flex max-w-xl gap-2 rounded-2xl bg-white p-2 shadow-lift" onSubmit={(e) => { e.preventDefault(); if (code.trim()) navigate(`/track/${code.trim().toUpperCase()}`); }}>
+            <input aria-label="Enter tracking number" className="input !h-12 !border-transparent font-mono !shadow-none" placeholder="e.g. SLX100001" value={code} onChange={(e) => setCode(e.target.value)} />
+            <button type="submit" className="btn-primary !h-12 px-5"><Search size={16} aria-hidden /> Track</button>
+          </form>
+        </div>
+      </section>
+      <div className="relative mx-auto -mt-8 max-w-2xl px-4 pb-12">
 
         {awb && loading && <div className="card p-8 text-center text-sm text-ink-muted" role="status">Looking up {awb.toUpperCase()}...</div>}
         {awb && !s && !loading && <div className="card"><EmptyState icon={PackageSearch} title="Tracking number not found" message={`${awb.toUpperCase()}: please check the number and try again.`} /></div>}
@@ -56,7 +59,7 @@ export default function Track() {
                 <p className="font-mono text-lg font-bold">{s.awb}</p>
                 <StatusBadge status={s.status} />
               </div>
-              <Stepper steps={HAPPY_PATH.map(t)} current={s.status === 'Delivered' ? HAPPY_PATH.length : stepIdx < 0 ? lastHappy + 1 : lastHappy} failed={stepIdx < 0} />
+              <Stepper steps={HAPPY_PATH} current={s.status === 'Delivered' ? HAPPY_PATH.length : stepIdx < 0 ? lastHappy + 1 : lastHappy} failed={stepIdx < 0} />
               <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
                 <div><dt className="text-xs text-ink-muted">From</dt><dd className="font-medium">{s.originCity}</dd></div>
                 <div><dt className="text-xs text-ink-muted">To</dt><dd className="font-medium">{s.destCity}</dd></div>
@@ -70,8 +73,7 @@ export default function Track() {
             </section>
           </div>
         )}
-        <p className="mt-8 text-center text-xs text-ink-muted">Selections Logix Suite - Ship. Collect. Control.</p>
-      </main>
+      </div>
     </div>
   );
 }

@@ -98,6 +98,7 @@ export function PortalPayouts() {
           { key: 'shipping', header: 'Shipping', align: 'right', render: (p) => money(p.shipping) },
           { key: 'codFee', header: 'COD fee', align: 'right', render: (p) => money(p.codFee) },
           { key: 'returns', header: 'Returns', align: 'right', render: (p) => money(p.returns) },
+          { key: 'wht', header: 'Withholding tax', align: 'right', render: (p) => money(p.wht || 0) },
           { key: 'net', header: 'Net', align: 'right', render: (p) => <b className={p.net < 0 ? 'text-danger' : ''}>{money(p.net)}</b> },
           { key: 'createdAt', header: 'Created', render: (p) => fmtDate(p.createdAt), exportValue: (p) => fmtDate(p.createdAt) },
           { key: 'status', header: 'Status', render: (p) => <StatusBadge status={p.status} />, value: (p) => p.status },

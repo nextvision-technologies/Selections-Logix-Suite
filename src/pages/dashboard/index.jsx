@@ -37,12 +37,12 @@ function RouteArt() {
       <defs>
         <linearGradient id="hero-route" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#FACC15" stopOpacity="0" /><stop offset=".5" stopColor="#FACC15" /><stop offset="1" stopColor="#FACC15" stopOpacity=".2" /></linearGradient>
       </defs>
-      <circle cx="250" cy="40" r="90" fill="#2563EB" opacity=".18" />
+      <circle cx="250" cy="40" r="90" fill="#FACC15" opacity=".14" />
       <circle cx="300" cy="150" r="60" fill="#FACC15" opacity=".12" />
       <path d="M10 150 C 80 150, 90 70, 160 80 S 250 40, 300 30" fill="none" stroke="url(#hero-route)" strokeWidth="3" strokeDasharray="7 7" />
       <g className="animate-float">
         <rect x="186" y="78" width="54" height="44" rx="8" fill="#FACC15" />
-        <path d="M186 92h54M213 78v44" stroke="#0B1530" strokeWidth="2.5" opacity=".55" />
+        <path d="M186 92h54M213 78v44" stroke="#7F1D1D" strokeWidth="2.5" opacity=".55" />
         <rect x="204" y="70" width="18" height="12" rx="3" fill="#FDE68A" />
       </g>
       <g>
@@ -69,7 +69,7 @@ function Hero({ user }) {
   const bookedToday = useMemo(() => list.filter((s) => isoDay(s.createdAt) === today).length, [list, today]);
   const actions = QUICK_ACTIONS[user.role] || [];
   return (
-    <section className="relative mb-5 animate-fade-up overflow-hidden rounded-3xl bg-gradient-to-br from-[#12204A] via-[#0B1530] to-[#070D1F] p-5 text-white shadow-lift sm:p-7">
+    <section className="relative mb-5 animate-fade-up overflow-hidden rounded-3xl bg-gradient-to-br from-[#991B1B] via-[#7F1D1D] to-[#450A0A] p-5 text-white shadow-lift sm:p-7">
       <div aria-hidden className="absolute inset-0 bg-[radial-gradient(rgba(255,255,255,.07)_1px,transparent_1px)] [background-size:18px_18px]" />
       <RouteArt />
       <div className="relative max-w-2xl">
@@ -77,7 +77,7 @@ function Hero({ user }) {
           <ShieldCheck size={13} aria-hidden /> {ROLE_LABELS[user.role]}
         </p>
         <h1 className="mt-3 text-2xl text-white sm:text-[32px] sm:leading-tight">{greeting()}, {user.name.split(' ')[0]}</h1>
-        <p className="mt-1.5 text-sm text-slate-300">
+        <p className="mt-1.5 text-sm text-red-100">
           {fmtDate(new Date())} · <span className="font-semibold text-white">{fmtNumber(bookedToday)}</span> shipment{bookedToday === 1 ? '' : 's'} booked today
         </p>
         {actions.length > 0 && (
@@ -104,7 +104,7 @@ function RecentShipments({ list, limit = 6 }) {
   const { money } = useMoney();
   const rows = useMemo(() => [...list].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, limit), [list, limit]);
   return (
-    <Card title="Recent Shipments" bodyClass="" actions={<Link to="/shipments" className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline">View all <ArrowUpRight size={13} aria-hidden /></Link>}>
+    <Card title="Recent Shipments" bodyClass="" actions={<Link to="/shipments" className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:underline">View all <ArrowUpRight size={13} aria-hidden /></Link>}>
       {rows.length ? (
         <div className="scroll-thin overflow-x-auto">
           <table className="w-full text-sm">
@@ -114,7 +114,7 @@ function RecentShipments({ list, limit = 6 }) {
             <tbody>
               {rows.map((s) => (
                 <tr key={s.id} className="border-t border-line/70 transition-colors hover:bg-slate-50">
-                  <td className="whitespace-nowrap px-4 py-3 sm:px-5"><Link className="font-mono text-[13px] font-semibold text-ink hover:text-blue-600" to={`/shipments/${s.id}`}>{s.awb}</Link></td>
+                  <td className="whitespace-nowrap px-4 py-3 sm:px-5"><Link className="font-mono text-[13px] font-semibold text-ink hover:text-red-700" to={`/shipments/${s.id}`}>{s.awb}</Link></td>
                   <td className="whitespace-nowrap px-4 py-3 sm:px-5">
                     <span className="flex items-center gap-2.5">
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-600">{(s.receiver.name || '?').split(' ').map((p) => p[0]).slice(0, 2).join('')}</span>
@@ -308,7 +308,7 @@ function AccountantDashboard() {
             {pendingPayouts.slice(0, 6).map((po) => (
               <li key={po.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3 text-sm transition-colors hover:bg-slate-50 sm:px-5">
                 <span className="flex items-center gap-2.5 font-medium">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-100 text-blue-800"><HandCoins size={15} aria-hidden /></span>
+                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-red-50 text-red-700"><HandCoins size={15} aria-hidden /></span>
                   {merchantName(po.merchantId)}
                 </span>
                 <span className="text-xs text-ink-muted"><StatusBadge status={po.status} /> {fmtDate(po.createdAt)}</span>

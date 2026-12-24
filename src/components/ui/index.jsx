@@ -20,9 +20,9 @@ export function StatusBadge({ status, className }) {
 // Icon tile and corner glow per tone. Danger is kept for figures that need attention.
 const TONES = {
   default: ['bg-primary-light text-primary-dark', 'bg-primary'],
-  blue: ['bg-blue-100 text-blue-800', 'bg-blue-600'],
+  blue: ['bg-red-50 text-red-700', 'bg-red-600'],
   green: ['bg-emerald-100 text-emerald-800', 'bg-emerald-600'],
-  violet: ['bg-violet-100 text-violet-700', 'bg-violet-500'],
+  violet: ['bg-amber-100 text-amber-800', 'bg-amber-500'],
   danger: ['bg-danger-light text-danger', 'bg-danger'],
 };
 
@@ -199,7 +199,7 @@ export function Modal({ open, onClose, title, children, footer, size = 'md' }) {
   const titleId = useId();
   if (!open) return null;
   return createPortal(
-    <div className="fixed inset-0 z-50 flex animate-fade-in items-end justify-center bg-[#070D1F]/50 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div className="fixed inset-0 z-50 flex animate-fade-in items-end justify-center bg-[#450A0A]/50 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={clsx('flex max-h-[92vh] w-full animate-scale-in flex-col rounded-t-2xl bg-white shadow-pop outline-none sm:rounded-2xl', SIZES[size])}>
         <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
           <h2 id={titleId} className="text-lg">{title}</h2>
@@ -218,7 +218,7 @@ export function Drawer({ open, onClose, title, children, footer, width = 'max-w-
   const titleId = useId();
   if (!open) return null;
   return createPortal(
-    <div className="fixed inset-0 z-50 flex animate-fade-in justify-end bg-[#070D1F]/50 backdrop-blur-[2px]" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div className="fixed inset-0 z-50 flex animate-fade-in justify-end bg-[#450A0A]/50 backdrop-blur-[2px]" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={clsx('flex h-full w-full animate-slide-in flex-col bg-white shadow-pop outline-none', width)}>
         <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
           <h2 id={titleId} className="text-lg">{title}</h2>
@@ -262,7 +262,7 @@ export function ConfirmHost() {
 const TOAST_STYLE = {
   success: { icon: CheckCircle2, cls: 'border-emerald-600/30 bg-white text-ink [&>svg:first-child]:text-emerald-600' },
   error: { icon: XCircle, cls: 'border-danger/30 bg-white text-danger-dark [&>svg:first-child]:text-danger' },
-  info: { icon: Info, cls: 'border-line bg-white text-ink [&>svg:first-child]:text-blue-600' },
+  info: { icon: Info, cls: 'border-line bg-white text-ink [&>svg:first-child]:text-red-600' },
 };
 
 export function ToastHost() {

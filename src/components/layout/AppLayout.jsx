@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
-import { Bell, ChevronRight, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, UserCircle2, X } from 'lucide-react';
+import { Bell, ChevronRight, Globe, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, UserCircle2, X } from 'lucide-react';
 import { useAuth } from '../../store/authStore.js';
 import { useDbSync } from '../../hooks/useDbSync.js';
 import { useUI } from '../../store/uiStore.js';
@@ -27,7 +27,7 @@ export function Logo({ compact, className, dark }) {
       </svg>
       {!compact && (
         <span className={clsx('font-brand text-[15px] font-extrabold leading-tight', dark ? 'text-white' : 'text-ink')}>
-          Selections<br /><span className={clsx('text-xs font-semibold', dark ? 'text-slate-400' : 'text-ink-muted')}>Logix Suite</span>
+          NCL<br /><span className={clsx('whitespace-nowrap text-[11px] font-semibold', dark ? 'text-red-200' : 'text-ink-muted')}>Niazi Cargo &amp; Logistic</span>
         </span>
       )}
     </span>
@@ -44,10 +44,10 @@ function Sidebar({ open, onClose }) {
   const collapsed = collapsedPref && !open;
   return (
     <>
-      {open && <div className="fixed inset-0 z-30 animate-fade-in bg-[#070D1F]/50 backdrop-blur-[2px] lg:hidden" onClick={onClose} aria-hidden />}
+      {open && <div className="fixed inset-0 z-30 animate-fade-in bg-[#450A0A]/50 backdrop-blur-[2px] lg:hidden" onClick={onClose} aria-hidden />}
       <aside
         className={clsx(
-          'fixed inset-y-0 start-0 z-40 flex shrink-0 flex-col bg-gradient-to-b from-[#0B1530] via-[#0B1530] to-[#070D1F] text-slate-300 shadow-2xl transition-all duration-300 lg:sticky lg:top-0 lg:h-screen lg:shadow-none',
+          'fixed inset-y-0 start-0 z-40 flex shrink-0 flex-col bg-gradient-to-b from-[#7F1D1D] via-[#7F1D1D] to-[#450A0A] text-red-50 shadow-2xl transition-all duration-300 lg:sticky lg:top-0 lg:h-screen lg:shadow-none',
           collapsed ? 'lg:w-[76px]' : 'lg:w-64',
           'w-72',
           // Off-canvas only below lg; on desktop the sidebar is always in the page flow.
@@ -57,12 +57,12 @@ function Sidebar({ open, onClose }) {
       >
         <div className={clsx('flex h-16 items-center justify-between px-4', collapsed && 'lg:justify-center lg:px-2')}>
           <Link to="/" onClick={onClose}><Logo compact={collapsed} dark /></Link>
-          <button type="button" className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white lg:hidden" onClick={onClose} aria-label="Close menu"><X size={18} /></button>
+          <button type="button" className="rounded-lg p-1.5 text-red-200 hover:bg-white/10 hover:text-white lg:hidden" onClick={onClose} aria-label="Close menu"><X size={18} /></button>
         </div>
         <nav className="scroll-thin scroll-dark flex-1 space-y-5 overflow-y-auto px-3 pb-4 pt-2">
           {nav.map(({ group, items }) => (
             <div key={group}>
-              {!collapsed && <p className="mb-1.5 px-3 text-[10.5px] font-semibold uppercase tracking-[.12em] text-slate-500">{group}</p>}
+              {!collapsed && <p className="mb-1.5 px-3 text-[10.5px] font-semibold uppercase tracking-[.12em] text-red-300/80">{group}</p>}
               {collapsed && <span className="mx-auto mb-2 block h-px w-6 bg-white/10" aria-hidden />}
               <ul className="space-y-0.5">
                 {items.map(({ path, nav: item }) => (
@@ -75,7 +75,7 @@ function Sidebar({ open, onClose }) {
                       className={({ isActive }) => clsx(
                         'group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition duration-150',
                         collapsed && 'justify-center',
-                        isActive ? 'bg-primary font-semibold text-ink shadow-glow' : 'text-slate-300 hover:bg-white/[.06] hover:text-white',
+                        isActive ? 'bg-primary font-semibold text-ink shadow-glow' : 'text-red-50/90 hover:bg-white/10 hover:text-white',
                       )}
                     >
                       <item.icon size={18} className="shrink-0 transition-transform group-hover:scale-110" aria-hidden />
@@ -88,7 +88,7 @@ function Sidebar({ open, onClose }) {
             </div>
           ))}
         </nav>
-        <button type="button" onClick={toggle} className={clsx('mx-3 mb-3 hidden items-center gap-2 rounded-xl border border-white/10 px-3 py-2.5 text-xs font-medium text-slate-400 transition hover:bg-white/[.06] hover:text-white lg:flex', collapsed && 'justify-center')} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+        <button type="button" onClick={toggle} className={clsx('mx-3 mb-3 hidden items-center gap-2 rounded-xl border border-white/10 px-3 py-2.5 text-xs font-medium text-red-200 transition hover:bg-white/10 hover:text-white lg:flex', collapsed && 'justify-center')} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
           {collapsed ? <PanelLeftOpen size={16} /> : <><PanelLeftClose size={16} /> Collapse</>}
         </button>
       </aside>
@@ -267,6 +267,8 @@ function ProfileMenu() {
             )}
           </div>
           <p className="border-t border-line px-2.5 pt-2 text-[11px] text-ink-muted">Signed in as {ROLE_LABELS[user.role]}</p>
+          {/* The public website lives at the site root, outside the /admin app. */}
+          <a href="/" target="_blank" rel="noreferrer" className="mt-1 flex items-center gap-2 border-t border-line px-2.5 pt-2 text-sm text-ink hover:text-red-700"><Globe size={15} aria-hidden /> Open website</a>
           <button type="button" onClick={async () => { await logout(); navigate('/login'); }} className="mt-1 flex w-full items-center gap-2 border-t border-line px-2.5 pb-1 pt-2 text-start text-sm text-danger hover:text-danger-hover">
             <LogOut size={15} aria-hidden /> Sign out
           </button>

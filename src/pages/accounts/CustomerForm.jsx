@@ -8,18 +8,19 @@ import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import clsx from 'clsx';
-import { ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, FileText, History, KeyRound, Loader2, Plus, Save, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Calculator, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, FileText, History, KeyRound, Loader2, Plus, Save, Sparkles, Trash2, X } from 'lucide-react';
 import { Card, FileDropzone, PageHeader, PageSkeleton, Stepper } from '../../components/ui/index.jsx';
 import { FieldError } from '../../components/forms/EntityForm.jsx';
 import { RecordNotFound } from '../../components/layout/Fallbacks.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
-import { CITY_NAMES, CITY_MAP } from '../../data/geo.js';
-import { formatCnic, fmtDate } from '../../utils/format.js';
+import { CITY_NAMES, CITY_MAP, REGIONS } from '../../data/geo.js';
+import { useData } from '../../store/dataStore.js';
+import { formatCnic, fmtCurrency, fmtDate } from '../../utils/format.js';
 import { syncFromDb } from '../../hooks/useDbSync.js';
 import { prepareDocuments } from '../../utils/pdfCompress.js';
 import { useFormDraft } from '../../hooks/useFormDraft.js';
-import { PAYMENT_TERMS, normalizePlans, paymentTermsFor, SHIPPING_PLANS } from '../../utils/pricing.js';
+import { PAYMENT_TERMS, SERVICES, normalizePlans, paymentTermsFor, quote, SHIPPING_PLANS } from '../../utils/pricing.js';
 import {
   BUSINESS_NAME_MESSAGE, IBAN_MESSAGE, NTN_MESSAGE, PASSWORD_MESSAGE, cleanNtnInput, cleanPhoneInput, isBusinessName, isEmail, isIban, isNtn,
   isStrongPassword, normalizeIban, phoneInputProps, zCnicOptional, zEmailOptional, zPersonName, zPersonNameOptional, zPhone, zPhoneOptional,
@@ -76,20 +77,33 @@ const bankSchema = z.object({ bank_name: z.string(), account_title: z.string(), 
   else if (!isIban(iban)) ctx.addIssue({ code: 'custom', path: ['iban'], message: IBAN_MESSAGE });
 });
 
+const pctField = (label) => z.string().trim().refine((v) => v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 100), `${label} must be a number from 0 to 100, or empty`);
+
 const schema = z.object({
   business_name: req('Business name', 120).refine(isBusinessName, BUSINESS_NAME_MESSAGE),
   shipping_plans: z.array(z.string()).min(1, 'Choose at least one shipping plan'),
   payment_types: z.array(z.string()).min(1, 'Choose at least one payment type'),
   owner_name: zPersonName('Owner name'),
   cnic: zCnicOptional(),
-  ntn: z.string().trim().refine((v) => !v || isNtn(v), NTN_MESSAGE),
+  // Says what was typed and what is needed, not only that it is wrong.
+  ntn: z.string().trim().superRefine((v, ctx) => {
+    if (!v || isNtn(v)) return;
+    const d = v.replace(/\D/g, '').length;
+    ctx.addIssue({ code: 'custom', message: `You typed ${d} digit${d === 1 ? '' : 's'}. NTN needs 8 digits (e.g. 1234567-8) or a 13-digit CNIC. Leave it empty if the customer has no NTN.` });
+  }),
   phone: zPhone('Phone'),
   email: zEmailOptional(),
   office_address: opt('Office address', 250),
   city: z.string().trim(),
   branch_id: req('Branch'),
   banks: z.array(bankSchema).max(MAX_BANKS, `At most ${MAX_BANKS} bank accounts`),
-  rate_card: z.string(),
+  rate_card: z.string().min(1, 'Choose how this customer is priced: pick a rate card below'),
+  // Custom plan: plan -> region -> service -> first 0.5 kg price (strings, so an empty box stays empty).
+  custom_rates: z.record(z.record(z.record(z.string().trim().refine((v) => v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0), 'Enter a price of 0 or more, or leave it empty')))),
+  // Account terms. Blank fuel keeps the rate card's value.
+  fuel_pct: pctField('Fuel surcharge'),
+  sales_tax_pct: pctField('Sales tax'),
+  wht_pct: pctField('Withholding tax'),
   discount_pct: z.coerce.number({ invalid_type_error: 'Enter a number' }).min(0, 'Min 0').max(100, 'Max 100'),
   credit_limit: z.coerce.number({ invalid_type_error: 'Enter a number' }).min(0, 'Cannot be negative').max(100000000, 'Too large'),
   status: z.string(),
@@ -120,11 +134,22 @@ const blankContact = () => ({ name: '', designation: '', phone: '', email: '' })
 
 const EMPTY = {
   business_name: '', shipping_plans: [], payment_types: [], owner_name: '', cnic: '', ntn: '', phone: '', email: '', office_address: '', city: '', branch_id: '',
-  banks: [{ bank_name: '', account_title: '', iban: '' }], rate_card: 'Standard', discount_pct: 0, credit_limit: 0, status: 'Active', kyc_status: 'Pending', notes: '',
+  banks: [{ bank_name: '', account_title: '', iban: '' }], rate_card: '', custom_rates: {}, fuel_pct: '', sales_tax_pct: '2', wht_pct: '', discount_pct: 0, credit_limit: 0, status: 'Active', kyc_status: 'Pending', notes: '',
   pickups: [blankPickup()], contacts: [blankContact()], create_login: false, login_password: '',
 };
 
 const s = (v) => v ?? '';
+const PLAN_KEYS = SHIPPING_PLANS.map((p) => p.value);
+/** Saved custom prices -> form values (strings). An older flat { region: {...} } map is read as the COD plan. */
+const ratesFromDb = (json) => {
+  let v = {};
+  try { v = typeof json === 'string' ? JSON.parse(json || '{}') : json || {}; } catch { v = {}; }
+  if (Object.keys(v).length && !Object.keys(v).some((k) => PLAN_KEYS.includes(k))) v = { cod: v };
+  const str = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, n]) => [k, String(n)]));
+  return Object.fromEntries(Object.entries(v).map(([plan, regions]) => [plan, Object.fromEntries(Object.entries(regions || {}).map(([r, p]) => [r, str(p)]))]));
+};
+const pctFromDb = (n) => (n === null || n === undefined ? '' : String(n));
+
 const fromDb = (c) => ({
   ...EMPTY,
   business_name: c.business_name, shipping_plans: normalizePlans(c.shipping_plans), payment_types: paymentTermsFor(c), owner_name: c.owner_name, cnic: s(c.cnic), ntn: s(c.ntn), phone: c.phone,
@@ -133,7 +158,8 @@ const fromDb = (c) => ({
   banks: c.bank_accounts?.length
     ? c.bank_accounts.map((b) => ({ bank_name: s(b.bank_name), account_title: s(b.account_title), iban: s(b.iban) }))
     : [{ bank_name: s(c.bank_name), account_title: s(c.account_title), iban: s(c.iban) }],
-  rate_card: c.rate_card, discount_pct: Number(c.discount_pct), credit_limit: Number(c.credit_limit),
+  rate_card: c.rate_card || 'Standard', custom_rates: ratesFromDb(c.custom_rates),
+  fuel_pct: pctFromDb(c.fuel_pct), sales_tax_pct: pctFromDb(c.sales_tax_pct), wht_pct: pctFromDb(c.wht_pct), discount_pct: Number(c.discount_pct), credit_limit: Number(c.credit_limit),
   status: c.status, kyc_status: c.kyc_status, notes: s(c.notes),
   pickups: c.pickups?.length ? c.pickups.map((p) => ({
     id: p.id, label: s(p.label), address: p.address, city: p.city, contact_name: s(p.contact_name), phone: s(p.phone),
@@ -182,8 +208,8 @@ const STEPS = [
   },
   {
     title: 'Plans & addresses',
-    desc: 'What they ship, how they pay, their pricing terms and where riders collect parcels.',
-    fields: ['shipping_plans', 'payment_types', 'rate_card', 'discount_pct', 'credit_limit', 'status', 'kyc_status', 'notes', 'pickups'],
+    desc: 'What they ship, how they pay, where riders collect parcels and how they are priced.',
+    fields: ['shipping_plans', 'payment_types', 'pickups', 'rate_card', 'custom_rates', 'fuel_pct', 'sales_tax_pct', 'wht_pct', 'discount_pct', 'credit_limit', 'status', 'kyc_status', 'notes'],
   },
   {
     title: 'Contacts, bank & documents',
@@ -192,6 +218,56 @@ const STEPS = [
   },
 ];
 const LAST = STEPS.length - 1;
+
+const RATE_CARD_INFO = {
+  Standard: 'The system rate card prices.',
+  'Merchant Plus': 'System rate card prices, with this customer\'s discount.',
+  'Corporate Contract': 'System rate card prices, with the contract discount.',
+  Custom: 'Your own first 0.5 kg price for each region and service.',
+};
+const RATE_CARD_ORDER = ['Custom', 'Standard', 'Merchant Plus', 'Corporate Contract'];
+// A price box counts only when something is typed in it (untouched boxes are undefined).
+const hasValue = (x) => x !== undefined && x !== null && String(x).trim() !== '';
+const SERVICE_COLS = [['sameDay', 'Same day'], ['nextDay', 'Next day'], ['economy', 'Economy'], ['international', 'International']];
+const ZONE_ROWS = [['A', 'Same city'], ['B', 'Same province'], ['C', 'Other provinces'], ['X', 'Cross-border']];
+
+// Names used when listing what to fix.
+const FIELD_LABELS = {
+  business_name: 'Business name', owner_name: 'Owner name', cnic: 'CNIC', ntn: 'NTN', phone: 'Phone #', email: 'Email', city: 'City',
+  office_address: 'Office address', branch_id: 'Branch', login_password: 'Login password', shipping_plans: 'Shipping plan',
+  payment_types: 'Payment type', rate_card: 'Rate card', custom_rates: 'Custom prices', fuel_pct: 'Fuel surcharge %', sales_tax_pct: 'Sales tax %', wht_pct: 'Withholding tax %', discount_pct: 'Discount %', credit_limit: 'Credit limit',
+  status: 'Status', kyc_status: 'KYC', notes: 'Notes', pickups: 'Pickup addresses', contacts: 'Points of contact', banks: 'Bank accounts',
+};
+const GROUP_LABELS = { pickups: 'Pickup', contacts: 'Contact', banks: 'Bank account' };
+const SUB_LABELS = {
+  label: 'Label', address: 'Pickup address', city: 'City', contact_name: 'Contact person', phone: 'Phone #', return_address: 'Return address',
+  return_city: 'Return city', return_phone: 'Return phone #', name: 'Name', designation: 'Designation', email: 'Email',
+  bank_name: 'Bank name', account_title: 'Account title', iban: 'IBAN',
+};
+const labelFor = (path) => {
+  const [top, a, b] = path.split('.');
+  if (top === 'custom_rates' && a) {
+    const c = path.split('.')[3];
+    const plan = SHIPPING_PLANS.find((x) => x.value === a)?.label || a;
+    return `Custom price · ${plan}${b ? ` · ${b}` : ''}${c ? ` · ${(SERVICE_COLS.find(([k]) => k === c) || [])[1] || c}` : ''}`;
+  }
+  if (GROUP_LABELS[top] && a !== undefined && /^\d+$/.test(a)) return `${GROUP_LABELS[top]} ${Number(a) + 1} · ${SUB_LABELS[b] || b || ''}`.trim();
+  return FIELD_LABELS[top] || top;
+};
+/** Every error in the form as { path, label, message } (react-hook-form keeps them as a nested tree). */
+function listErrors(errors, prefix = '') {
+  const out = [];
+  Object.entries(errors || {}).forEach(([key, node]) => {
+    if (!node || key === 'ref') return;
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (typeof node.message === 'string' && node.message) out.push({ path, label: labelFor(path), message: node.message });
+    Object.entries(node).forEach(([k, child]) => {
+      if (['ref', 'type', 'types', 'message'].includes(k) || !child || typeof child !== 'object') return;
+      out.push(...listErrors({ [k]: child }, path));
+    });
+  });
+  return out;
+}
 
 const Select = ({ options, placeholder = 'Select...' }) => ({ id, className, ...reg }) => (
   <select id={id} className={className} {...reg}>
@@ -224,7 +300,7 @@ export function CustomerForm() {
   const [existingDocs, setExistingDocs] = useState([]);
   const [saving, setSaving] = useState(false);
 
-  const { register, control, handleSubmit, watch, reset, setValue, getValues, setError, trigger, formState: { errors } } = useForm({ resolver: zodResolver(schema), defaultValues: { ...EMPTY, create_login: !isEdit && isAdmin }, mode: 'onTouched' });
+  const { register, control, handleSubmit, watch, reset, setValue, getValues, setError, clearErrors, trigger, setFocus, formState: { errors } } = useForm({ resolver: zodResolver(schema), defaultValues: { ...EMPTY, create_login: !isEdit && isAdmin }, mode: 'onTouched' });
   const pickups = useFieldArray({ control, name: 'pickups' });
   const contacts = useFieldArray({ control, name: 'contacts' });
   const bankRows = useFieldArray({ control, name: 'banks' });
@@ -344,7 +420,63 @@ export function CustomerForm() {
 
   const [step, setStep] = useState(0);
   const [checking, setChecking] = useState(false);
-  const goTo = (i) => { setStep(i); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  const [tried, setTried] = useState(false); // show the list of problems once the user has tried to move on
+  const goTo = (i) => { setStep(i); setTried(false); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  const systemCard = useData((st) => st.rateCard);
+  const rateCard = watch('rate_card');
+  const discountPct = Number(watch('discount_pct')) || 0;
+  const chosenPlans = SHIPPING_PLANS.filter((pl) => (watch('shipping_plans') || []).includes(pl.value));
+  const [ratePlan, setRatePlan] = useState('');
+  const activePlan = chosenPlans.some((pl) => pl.value === ratePlan) ? ratePlan : chosenPlans[0]?.value || 'cod';
+  const customRates = watch('custom_rates') || {};
+  const whtPct = Number(watch('wht_pct')) || 0;
+  const pctOrNullClient = (v) => (String(v ?? '').trim() === '' ? null : Number(v));
+  // First 0.5 kg standard price into a region (shown as the placeholder), from the busiest origin city.
+  const standardPrice = (region, key) => {
+    const city = Object.values(CITY_MAP).find((c) => c.region === region)?.name;
+    if (!city) return 0;
+    return quote({ originCity: watch('city') || 'Lahore', destCity: city, service: { sameDay: 'same-day', nextDay: 'next-day', economy: 'economy', international: 'international' }[key], weight: 0.5 }, systemCard, { discountPct }).base;
+  };
+  const [calc, setCalc] = useState({ plan: 'cod', from: 'Lahore', to: 'Karachi', service: 'next-day', weight: '0.5', cod: '3000' });
+  const live = quote(
+    { originCity: calc.from, destCity: calc.to, service: calc.service, weight: Number(calc.weight) || 0.5, cod: Number(calc.cod) || 0, plan: calc.plan },
+    systemCard,
+    {
+      discountPct,
+      customRates: rateCard === 'Custom' ? customRates : null,
+      fuelPct: pctOrNullClient(watch('fuel_pct')),
+      taxPct: pctOrNullClient(watch('sales_tax_pct')),
+    },
+  );
+  const liveWht = Math.round(((Number(calc.cod) || 0) * whtPct) / 100);
+  // The "enter at least one price" message goes as soon as a price is typed.
+  const customKey = JSON.stringify(watch('custom_rates') || {});
+  useEffect(() => {
+    if (errors.custom_rates?.message && /\d/.test(customKey)) clearErrors('custom_rates');
+    // eslint-disable-next-line
+  }, [customKey]);
+
+  // Problems on the current step, with field names, so the user knows exactly what to change.
+  const allProblems = listErrors(errors);
+  const problems = allProblems.filter((x) => STEPS[step].fields.includes(x.path.split('.')[0]));
+  const problemsRef = useRef([]);
+  problemsRef.current = allProblems;
+  // After a failed check, name the problem in the toast instead of a generic "fix the fields".
+  const announce = (stepIndex) => {
+    setTried(true);
+    setTimeout(() => {
+      const list = problemsRef.current.filter((x) => STEPS[stepIndex].fields.includes(x.path.split('.')[0]));
+      if (!list.length) { toast.error('Some details need attention'); return; }
+      toast.error(list.length === 1
+        ? `${list[0].label}: ${list[0].message}`
+        : `${list.length} things to fix: ${list.slice(0, 3).map((x) => x.label).join(', ')}${list.length > 3 ? '...' : ''}. See the list at the top.`);
+    }, 60);
+  };
+  const jumpTo = (path) => {
+    try { setFocus(path); } catch { /* not focusable */ }
+    const el = document.querySelector(`[name="${path}"]`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   // Next checks only this step's fields. The login rules run here too: the form-wide rule only
   // runs once every step is valid, which would be too late to tell the user on step 1.
@@ -366,21 +498,29 @@ export function CustomerForm() {
         } catch { /* the save checks again */ } finally { setChecking(false); }
       }
     }
-    if (ok && loginOk) goTo(Math.min(step + 1, LAST));
-    else toast.error('Please fix the highlighted fields');
+    let ratesOk = true;
+    if (step === 1 && getValues('rate_card') === 'Custom') {
+      const any = Object.values(getValues('custom_rates') || {}).some((plan) => Object.values(plan || {}).some((r) => Object.values(r || {}).some(hasValue)));
+      if (!any) { setError('custom_rates', { type: 'custom', message: 'Enter at least one price in the custom plan table, or choose another rate card' }); ratesOk = false; }
+    }
+    if (ok && loginOk && ratesOk) goTo(Math.min(step + 1, LAST));
+    else announce(step);
   };
 
   // Saving with an error on another step opens that step.
   const onInvalid = (errs) => {
     const at = STEPS.findIndex((st) => st.fields.some((f) => errs[f]));
-    if (at >= 0 && at !== step) goTo(at);
-    toast.error('Please fix the highlighted fields');
+    const target = at >= 0 ? at : step;
+    if (target !== step) goTo(target);
+    announce(target);
   };
 
   const onSubmit = async (v) => {
     setSaving(true);
     try {
-      const { pickups: pk, contacts: ct, banks: bk, create_login: wantLogin, login_password: loginPassword, ...customer } = v;
+      const { pickups: pk, contacts: ct, banks: bk, create_login: wantLogin, login_password: loginPassword, custom_rates: cr, ...rest } = v;
+      const plans = rest.shipping_plans || [];
+      const customer = rest.rate_card === 'Custom' ? { ...rest, custom_rates: Object.fromEntries(Object.entries(cr || {}).filter(([pl]) => plans.includes(pl))) } : rest;
       // One email signs in one user. Check it before anything is saved, so a taken email
       // never leaves a customer account behind without its login.
       if (wantLogin && !isEdit) {
@@ -476,6 +616,22 @@ export function CustomerForm() {
         <p className="text-sm text-ink-muted">{STEPS[step].desc}</p>
       </div>
 
+      {tried && problems.length > 0 && (
+        <div role="alert" className="mb-4 animate-fade-up overflow-hidden rounded-2xl border border-danger/40 bg-white shadow-card">
+          <p className="flex items-center gap-2 bg-danger-light px-4 py-2.5 text-sm font-semibold text-danger-dark">
+            <AlertTriangle size={16} aria-hidden /> {problems.length === 1 ? '1 thing to fix' : `${problems.length} things to fix`} before you continue
+          </p>
+          <ul className="divide-y divide-line/70">
+            {problems.map((x) => (
+              <li key={x.path} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
+                <span className="min-w-0 flex-1"><b className="text-ink">{x.label}:</b> <span className="text-slate-700">{x.message}</span></span>
+                <button type="button" className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:underline" onClick={() => jumpTo(x.path)}>Go to field <ArrowRight size={12} aria-hidden /></button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {step === 0 && (
         <div className="animate-fade-up space-y-4">
           <Card title="Business details">
@@ -546,8 +702,7 @@ export function CustomerForm() {
       )}
 
       {step === 1 && (
-        <div className="grid animate-fade-up items-start gap-4 lg:grid-cols-3">
-          <div className="space-y-4 lg:col-span-2">
+        <div className="animate-fade-up space-y-4">
             <Card title="Shipping plan & payment">
               <div className="grid gap-5">
                 <fieldset className="sm:col-span-2">
@@ -580,7 +735,7 @@ export function CustomerForm() {
                   </div>
                   <FieldError message={errors.payment_types?.message} />
                   {(watch('payment_types') || []).includes('credit') && !(Number(watch('credit_limit')) > 0) && (
-                    <p className="mt-1 text-xs text-danger">Credit needs a credit limit above 0 under Account terms, or credit bookings will be refused.</p>
+                    <p className="mt-1 text-xs text-danger">Credit needs a credit limit above 0 under Rate card & account terms below, or credit bookings will be refused.</p>
                   )}
                 </fieldset>
               </div>
@@ -624,23 +779,166 @@ export function CustomerForm() {
                 })}
               </div>
             </Card>
-          </div>
-          <div className="space-y-4 lg:sticky lg:top-20">
-            <Card title="Account terms">
-              <div className="grid gap-3">
-                <Field label="Rate card" name="rate_card" register={register} error={errors.rate_card}>{(p) => <select {...p}>{RATE_CARDS.map((r) => <option key={r}>{r}</option>)}</select>}</Field>
-                <div className="grid grid-cols-2 gap-3">
-                  <Field label="Discount %" name="discount_pct" type="number" step="0.5" register={register} error={errors.discount_pct} />
-                  <Field label="Credit limit (PKR)" name="credit_limit" type="number" register={register} error={errors.credit_limit} />
+            <Card title="Rate card & account terms">
+              <fieldset>
+                <legend className="label">Rate card<span className="text-danger"> *</span> <span className="font-normal text-ink-muted">(choose one; it decides the delivery price)</span></legend>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {RATE_CARD_ORDER.map((r) => (
+                    <label key={r} className={clsx('flex cursor-pointer gap-2 rounded-xl border p-3 text-sm transition', rateCard === r ? 'border-primary-hover bg-primary-light ring-1 ring-primary-hover' : 'border-line hover:bg-surface', errors.rate_card && 'border-danger')}>
+                      <input type="radio" value={r} className="mt-0.5 h-4 w-4 shrink-0 accent-primary-hover" {...register('rate_card')} />
+                      <span><span className="block font-semibold">{r === 'Custom' ? 'Custom (region-wise)' : r}</span><span className="text-xs text-ink-muted">{RATE_CARD_INFO[r]}</span></span>
+                    </label>
+                  ))}
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <Field label="Status" name="status" register={register} error={errors.status}>{(p) => <select {...p}>{['Active', 'Inactive', 'Suspended'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
-                  <Field label="KYC" name="kyc_status" register={register} error={errors.kyc_status}>{(p) => <select {...p}>{['Pending', 'Verified', 'Rejected'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
+                <FieldError message={errors.rate_card?.message} />
+              </fieldset>
+
+              {rateCard === 'Custom' && (
+                <div className="mt-4 overflow-hidden rounded-xl border border-primary/60">
+                  <p className="border-b border-primary/40 bg-primary-light px-4 py-2 text-xs font-semibold text-primary-dark">
+                    Custom plan: this customer&apos;s price for the first 0.5 kg delivered to each region (PKR), for each shipping plan they use. Leave a box empty to use the standard price there.
+                  </p>
+                  {!chosenPlans.length ? (
+                    <p className="px-4 py-6 text-center text-sm text-ink-muted">Choose the shipping plans above first. Each one gets its own price table here.</p>
+                  ) : (
+                    <>
+                      <div role="tablist" className="flex flex-wrap gap-1 border-b border-line bg-white px-3 pt-2">
+                        {chosenPlans.map((pl) => {
+                          const filled = Object.values(customRates[pl.value] || {}).reduce((n, r) => n + Object.values(r || {}).filter(hasValue).length, 0);
+                          return (
+                            <button key={pl.value} type="button" role="tab" aria-selected={activePlan === pl.value} onClick={() => setRatePlan(pl.value)}
+                              className={clsx('-mb-px rounded-t-lg border-b-[3px] px-3 py-2 text-sm font-semibold', activePlan === pl.value ? 'border-primary-hover bg-primary-light/70 text-ink' : 'border-transparent text-slate-500 hover:text-ink')}
+                            >
+                              {pl.label}{filled > 0 && <span className="ms-1.5 rounded-full bg-emerald-100 px-1.5 text-[11px] text-emerald-800">{filled}</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="scroll-thin overflow-x-auto">
+                        <table className="w-full min-w-[560px] text-sm">
+                          <thead className="text-xs text-ink-muted"><tr><th className="px-4 py-2 text-start font-semibold">Delivery to</th>{SERVICE_COLS.map(([, l]) => <th key={l} className="px-3 py-2 text-start font-semibold">{l}</th>)}</tr></thead>
+                          <tbody>
+                            {REGIONS.map((region) => {
+                              const abroad = region === 'UAE';
+                              const heavy = SHIPPING_PLANS.find((x) => x.value === activePlan)?.heavy;
+                              return (
+                                <tr key={region} className="border-t border-line/70">
+                                  <td className="px-4 py-2 font-medium">{region}</td>
+                                  {SERVICE_COLS.map(([k]) => {
+                                    // Cross-border lanes are International only; truck and cargo plans move by road (Economy).
+                                    const usable = abroad ? k === 'international' : k !== 'international' && (!heavy || k === 'economy');
+                                    const name = `custom_rates.${activePlan}.${region}.${k}`;
+                                    const e = errors.custom_rates?.[activePlan]?.[region]?.[k];
+                                    return (
+                                      <td key={k} className="px-3 py-1.5">
+                                        {usable ? (
+                                          <input key={name} type="number" min={0} inputMode="decimal" placeholder={standardPrice(region, k) ? `Std ${standardPrice(region, k)}` : 'Standard'} aria-label={`${activePlan} ${region} ${k} price`} aria-invalid={!!e} className={clsx('input !h-9 tabular', e && 'input-error')} {...register(name)} />
+                                        ) : <span className="block px-2 text-xs text-slate-300">n/a</span>}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                  <FieldError message={errors.custom_rates?.message || errors.custom_rates?.root?.message} />
                 </div>
-                <Field label="Notes" name="notes" register={register} error={errors.notes}>{(p) => <textarea rows={3} {...p} />}</Field>
+              )}
+
+              {rateCard && rateCard !== 'Custom' && (
+                <div className="mt-4 overflow-hidden rounded-xl border border-line">
+                  <p className="border-b border-line bg-slate-50 px-4 py-2 text-xs font-semibold text-ink-muted">
+                    Price for the first 0.5 kg (PKR){discountPct > 0 ? `, after the ${discountPct}% discount` : ''}. Extra weight follows the weight slabs.
+                  </p>
+                  <div className="scroll-thin overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="text-xs text-ink-muted"><tr><th className="px-4 py-2 text-start font-semibold">Delivery to</th>{SERVICE_COLS.map(([, l]) => <th key={l} className="px-4 py-2 text-end font-semibold">{l}</th>)}</tr></thead>
+                      <tbody>
+                        {ZONE_ROWS.map(([id, label]) => {
+                          const z = systemCard.zones.find((x) => x.id === id) || {};
+                          return (
+                            <tr key={id} className="border-t border-line/70">
+                              <td className="px-4 py-2 font-medium">{label} <span className="text-xs text-ink-muted">(Zone {id})</span></td>
+                              {SERVICE_COLS.map(([k]) => <td key={k} className="px-4 py-2 text-end tabular">{Number(z[k]) > 0 ? `Rs ${Math.round(Number(z[k]) * (1 - discountPct / 100)).toLocaleString('en-US')}` : <span className="text-slate-300">-</span>}</td>)}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              <p className="eyebrow mt-6">Surcharges &amp; taxes</p>
+              <div className="mt-2 grid gap-3 sm:grid-cols-3">
+                <Field label="Fuel surcharge %" name="fuel_pct" type="number" step="0.5" register={register} error={errors.fuel_pct} placeholder={`Rate card: ${systemCard.fuelPct}%`} />
+                <Field label="Sales tax % (on delivery charges)" name="sales_tax_pct" type="number" step="0.5" register={register} error={errors.sales_tax_pct} placeholder={`Rate card: ${systemCard.taxPct}%`} />
+                <Field label="Withholding income tax % (on COD)" name="wht_pct" type="number" step="0.5" register={register} error={errors.wht_pct} placeholder="0" />
               </div>
+              <p className="mt-1 text-xs text-ink-muted">Empty fuel or sales tax uses the rate card. Withholding tax is taken from the COD collected when the customer is paid out.</p>
+
+              {/* Live check: the same pricing the booking form and server use, with this form's values. */}
+              <div className="mt-5 overflow-hidden rounded-xl border border-red-200 bg-red-50/40">
+                <p className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-2 text-sm font-semibold text-red-900"><Calculator size={16} aria-hidden /> Live price check</p>
+                <div className="grid gap-4 p-4 lg:grid-cols-[1.2fr_1fr]">
+                  <div className="grid content-start grid-cols-2 gap-3 sm:grid-cols-3">
+                    <label className="text-xs font-semibold text-slate-700">Plan
+                      <select className="input mt-1" value={calc.plan} onChange={(e) => setCalc((c) => ({ ...c, plan: e.target.value }))}>
+                        {(chosenPlans.length ? chosenPlans : SHIPPING_PLANS).map((pl) => <option key={pl.value} value={pl.value}>{pl.label}</option>)}
+                      </select>
+                    </label>
+                    <label className="text-xs font-semibold text-slate-700">From
+                      <select className="input mt-1" value={calc.from} onChange={(e) => setCalc((c) => ({ ...c, from: e.target.value }))}>{CITY_NAMES.map((x) => <option key={x}>{x}</option>)}</select>
+                    </label>
+                    <label className="text-xs font-semibold text-slate-700">To
+                      <select className="input mt-1" value={calc.to} onChange={(e) => setCalc((c) => ({ ...c, to: e.target.value }))}>{CITY_NAMES.map((x) => <option key={x}>{x}</option>)}</select>
+                    </label>
+                    <label className="text-xs font-semibold text-slate-700">Service
+                      <select className="input mt-1" value={calc.service} onChange={(e) => setCalc((c) => ({ ...c, service: e.target.value }))}>{SERVICES.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</select>
+                    </label>
+                    <label className="text-xs font-semibold text-slate-700">Weight (kg)
+                      <input type="number" min={0.1} step={0.1} className="input mt-1" value={calc.weight} onChange={(e) => setCalc((c) => ({ ...c, weight: e.target.value }))} />
+                    </label>
+                    <label className="text-xs font-semibold text-slate-700">COD (PKR)
+                      <input type="number" min={0} className="input mt-1" value={calc.cod} onChange={(e) => setCalc((c) => ({ ...c, cod: e.target.value }))} />
+                    </label>
+                  </div>
+                  <div className="rounded-xl bg-white p-4 text-sm shadow-card ring-1 ring-line">
+                    {[
+                      [`Base freight${live.customRate ? ' (custom price)' : ''}`, live.base],
+                      ['Extra weight', live.weight],
+                      [`Fuel surcharge (${live.fuelPct}%)`, live.fuel],
+                      ['Remote area', live.remote],
+                      ['COD fee', live.codFee],
+                      [`Sales tax (${live.taxPct}%)`, live.tax],
+                    ].filter(([, n]) => n).map(([l, n]) => <p key={l} className="flex justify-between py-0.5"><span className="text-ink-muted">{l}</span><span className="tabular">{fmtCurrency(n)}</span></p>)}
+                    <p className="mt-1 flex justify-between border-t border-line pt-2 font-bold"><span>Delivery charges</span><span className="tabular">{fmtCurrency(live.total)}</span></p>
+                    {Number(calc.cod) > 0 && (
+                      <div className="mt-3 rounded-lg bg-slate-50 p-2.5 text-xs">
+                        <p className="flex justify-between"><span>COD collected</span><span className="tabular">{fmtCurrency(Number(calc.cod))}</span></p>
+                        <p className="flex justify-between"><span>Less delivery charges</span><span className="tabular">-{fmtCurrency(live.total)}</span></p>
+                        {whtPct > 0 && <p className="flex justify-between"><span>Less withholding tax ({whtPct}%)</span><span className="tabular">-{fmtCurrency(liveWht)}</span></p>}
+                        <p className="mt-1 flex justify-between border-t border-line pt-1 font-bold"><span>Paid to customer</span><span className="tabular">{fmtCurrency(Number(calc.cod) - live.total - liveWht)}</span></p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <p className="eyebrow mt-6">Account</p>
+              <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Field label="Discount %" name="discount_pct" type="number" step="0.5" register={register} error={errors.discount_pct} />
+                <Field label="Credit limit (PKR)" name="credit_limit" type="number" register={register} error={errors.credit_limit} />
+                <Field label="Status" name="status" register={register} error={errors.status}>{(p) => <select {...p}>{['Active', 'Inactive', 'Suspended'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
+                <Field label="KYC" name="kyc_status" register={register} error={errors.kyc_status}>{(p) => <select {...p}>{['Pending', 'Verified', 'Rejected'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
+                <Field label="Notes" name="notes" register={register} error={errors.notes} className="sm:col-span-2 lg:col-span-4">{(p) => <textarea rows={3} {...p} />}</Field>
+              </div>
+              {rateCard === 'Custom' && discountPct > 0 && <p className="mt-2 text-xs text-ink-muted">The discount applies where no custom price is set.</p>}
             </Card>
-          </div>
         </div>
       )}
 

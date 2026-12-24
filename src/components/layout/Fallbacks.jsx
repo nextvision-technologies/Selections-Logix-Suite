@@ -1,7 +1,8 @@
 import { Component } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertOctagon, Compass, Lock } from 'lucide-react';
+import { AlertOctagon, Compass, Lock, RefreshCw } from 'lucide-react';
 import { EmptyState } from '../ui/index.jsx';
+import { isChunkError, reloadOnce } from '../../utils/chunkReload.js';
 
 export class ErrorBoundary extends Component {
   state = { error: null };
@@ -11,11 +12,25 @@ export class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
+    // A new version was deployed while this tab was open: reload once to fetch it.
+    if (isChunkError(error) && reloadOnce()) return;
     console.error('Screen crashed:', error, info);
   }
 
   render() {
     if (!this.state.error) return this.props.children;
+    if (isChunkError(this.state.error)) {
+      return (
+        <div className="card m-4">
+          <EmptyState
+            icon={RefreshCw}
+            title="A new version of the app is available"
+            message="This screen was updated since you opened the app. Reload to get the latest version; nothing you saved is lost."
+            action={<button type="button" className="btn-primary" onClick={() => window.location.reload()}><RefreshCw size={15} aria-hidden /> Reload now</button>}
+          />
+        </div>
+      );
+    }
     return (
       <div className="card m-4">
         <EmptyState

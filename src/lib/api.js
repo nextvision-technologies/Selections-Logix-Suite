@@ -7,7 +7,7 @@ export const MAX_DOC_BYTES = 10 * 1024 * 1024;
 export const DOC_MIME = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 // Company Docs: CNIC, NTN, cheque, registration etc. together in one PDF.
 export const DOC_TYPES = ['Company Docs', 'Agreement', 'Other'];
-export const RATE_CARDS = ['Standard', 'Merchant Plus', 'Corporate Contract'];
+export const RATE_CARDS = ['Standard', 'Merchant Plus', 'Corporate Contract', 'Custom'];
 export const VEHICLE_TYPES = ['Motorcycle', 'Bicycle', 'Car', 'Van', 'Truck'];
 export const SHIFTS = ['Morning', 'Evening', 'Night', 'General'];
 
@@ -248,7 +248,7 @@ const mapDeposit = (r) => ({
 });
 const mapPayout = (r) => ({
   id: r.id, batch: r.batch, merchantId: r.merchant_id, txnIds: parseIds(r.txn_ids), shipments: r.shipments, gross: r.gross, shipping: r.shipping,
-  codFee: r.cod_fee, returns: r.returns, net: r.net, status: r.status, createdAt: r.created_at, paidAt: r.paid_at, reference: r.reference || '',
+  codFee: r.cod_fee, returns: r.returns, wht: Number(r.wht) || 0, net: r.net, status: r.status, createdAt: r.created_at, paidAt: r.paid_at, reference: r.reference || '',
 });
 
 export const listShipments = () => listAll(T.shipments, [Query.orderDesc('$createdAt')]).then((rows) => rows.map(mapShipmentRow));

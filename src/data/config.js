@@ -12,7 +12,7 @@ export const ROLE_LABELS = {
 };
 
 // ---- Shipments --------------------------------------------------------------
-export const COURIER_NAMES = ['Selections Express', 'TCS Partner Line', 'Leopards Partner Line', 'Aramex Partner Line'];
+export const COURIER_NAMES = ['NCL', 'TCS Partner Line', 'Leopards Partner Line', 'Aramex Partner Line'];
 
 // ---- Admin ------------------------------------------------------------------
 export const MODULES = [
@@ -60,8 +60,8 @@ export const integrations = [
 
 // Company details shown on invoices and labels. Edit them under Administration > Settings.
 export const defaultSettings = {
-  company: 'Selections Technologies',
-  product: 'Selections Logix Suite',
+  company: 'Niazi Cargo & Logistic',
+  product: 'Niazi Cargo & Logistic',
   tagline: 'Ship. Collect. Control.',
   email: '',
   phone: '',

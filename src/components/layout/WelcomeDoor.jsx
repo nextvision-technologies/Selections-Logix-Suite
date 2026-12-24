@@ -32,8 +32,8 @@ function Panel({ side, phase }) {
         transition: `transform ${SLIDE_MS}ms ${EASE}`,
         willChange: 'transform',
         background: left
-          ? 'linear-gradient(100deg, #070D1F 0%, #0B1530 55%, #12204A 100%)'
-          : 'linear-gradient(260deg, #070D1F 0%, #0B1530 55%, #12204A 100%)',
+          ? 'linear-gradient(100deg, #450A0A 0%, #7F1D1D 55%, #991B1B 100%)'
+          : 'linear-gradient(260deg, #450A0A 0%, #7F1D1D 55%, #991B1B 100%)',
         boxShadow: moving ? `${left ? '' : '-'}24px 0 60px rgba(0,0,0,.45)` : 'none',
       }}
     >
@@ -149,7 +149,7 @@ export default function WelcomeDoor() {
         <h1 className="door-in mt-3 text-[30px] font-bold leading-tight tracking-tight text-white sm:text-[46px]" style={{ animationDelay: '320ms' }}>
           {greeting()}, {first}
         </h1>
-        <p className="door-in mt-2 text-sm text-slate-400 sm:text-[15px]" style={{ animationDelay: '420ms' }}>Selections Logix Suite</p>
+        <p className="door-in mt-2 text-sm text-red-100 sm:text-[15px]" style={{ animationDelay: '420ms' }}>Niazi Cargo &amp; Logistic</p>
 
         {/* Thin progress line: moves while loading, fills once the dashboard is ready. */}
         <div className="door-in mt-10 w-44" style={{ animationDelay: '520ms' }}>
@@ -158,14 +158,14 @@ export default function WelcomeDoor() {
               ? <div className="h-full w-full rounded-full bg-primary transition-all duration-500" />
               : <div className="h-full w-1/3 rounded-full bg-primary [animation:busy-slide_1.2s_ease-in-out_infinite]" />}
           </div>
-          <p className="mt-3 text-[11px] font-medium tracking-wide text-slate-500">{synced ? 'Ready' : 'Preparing your dashboard'}</p>
+          <p className="mt-3 text-[11px] font-medium tracking-wide text-red-200/80">{synced ? 'Ready' : 'Preparing your dashboard'}</p>
         </div>
       </div>
 
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); begin(); }}
-        className="absolute bottom-6 right-6 rounded-full px-4 py-2 text-xs font-medium text-slate-400 ring-1 ring-white/10 transition hover:bg-white/5 hover:text-white"
+        className="absolute bottom-6 right-6 rounded-full px-4 py-2 text-xs font-medium text-red-100 ring-1 ring-white/20 transition hover:bg-white/5 hover:text-white"
         style={{ opacity: contentOut ? 0 : 1, transition: 'opacity 250ms ease' }}
       >
         Skip

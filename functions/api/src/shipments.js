@@ -58,7 +58,7 @@ const toDeposit = (r) => ({
 });
 const toPayout = (r) => ({
   id: r.$id, batch: r.batch, merchantId: r.merchant_id, txnIds: parseIds(r.txn_ids), shipments: r.shipments, gross: r.gross, shipping: r.shipping,
-  codFee: r.cod_fee, returns: r.returns, net: r.net, status: r.status, createdAt: r.$createdAt, paidAt: r.paid_at, reference: r.reference || '',
+  codFee: r.cod_fee, returns: r.returns, wht: Number(r.wht) || 0, net: r.net, status: r.status, createdAt: r.$createdAt, paidAt: r.paid_at, reference: r.reference || '',
 });
 
 // ---------------------------------------------------------------- who may see / act
@@ -107,6 +107,12 @@ async function saveShipment(ctx, sh, permsChanged = false) {
 }
 
 // ---------------------------------------------------------------- booking
+/** A customer's custom plan prices ({ region: { service: price } }), or null on a standard card. */
+function customRatesOf(cust) {
+  if (cust?.rate_card !== 'Custom' || !cust.custom_rates) return null;
+  try { return JSON.parse(cust.custom_rates); } catch { return null; }
+}
+
 async function rateCard(db) {
   const row = await getRowOrNull(db, T.pricing, 'default');
   if (!row?.card) return DEFAULT_RATE_CARD;
@@ -155,9 +161,13 @@ export async function createShipment(ctx, me, { form = {} }) {
   assert(paymentType !== 'cod' || cod > 0, 'Enter the COD amount');
 
   const q = quote({
-    originCity: sender.city, destCity: receiver.city, service, weight, length: form.length, width: form.width, height: form.height,
+    originCity: sender.city, destCity: receiver.city, service, weight, length: form.length, width: form.width, height: form.height, plan: nz(form.plan),
     cod, declaredValue: form.declaredValue, insurance: form.insurance, packaging: form.packaging, currency,
-  }, await rateCard(db), { discountPct: Number(cust.discount_pct) || 0 });
+  }, await rateCard(db), {
+    discountPct: Number(cust.discount_pct) || 0, customRates: customRatesOf(cust),
+    // The customer's own terms; null keeps the rate card values.
+    fuelPct: cust.fuel_pct ?? null, taxPct: cust.sales_tax_pct ?? null,
+  });
 
   const days = { 'same-day': 1, 'next-day': 2, economy: 4, international: 7 }[service];
   const created = nowISO();
@@ -169,7 +179,7 @@ export async function createShipment(ctx, me, { form = {} }) {
 
   const sh = {
     id: awb, awb, merchantId: cust.$id, originBranchId: origin.branchId, destBranchId: dest.branchId,
-    originCity: sender.city, destCity: receiver.city, courier: nz(form.courier) || 'Selections Express',
+    originCity: sender.city, destCity: receiver.city, courier: nz(form.courier) || 'NCL',
     service, status: STATUS.BOOKED, currency,
     sender: { name: nz(sender.name), phone: nz(sender.phone), address: nz(sender.address), city: sender.city },
     receiver: { ...receiver, region: dest.region },
@@ -411,9 +421,11 @@ export async function createPayout(ctx, me, { merchantId, returns = 0 }) {
   const shipping = Math.round(sum(txns, (t) => { const x = ships[t.shipment_id]; return x ? toPKR(x.charges.total - x.charges.codFee, x.currency) : 0; }));
   const codFee = Math.round(sum(txns, (t) => { const x = ships[t.shipment_id]; return x ? toPKR(x.charges.codFee, x.currency) : 0; }));
   const ret = Math.max(Number(returns) || 0, 0);
+  // Withholding income tax set on the account is taken from the COD collected.
+  const wht = Math.round((gross * (Number(cust.wht_pct) || 0)) / 100);
   const po = {
     batch: `BATCH-${nowISO().slice(2, 10).replace(/-/g, '')}`, merchant_id: cust.$id, txn_ids: JSON.stringify(txns.map((t) => t.$id)), shipments: txns.length,
-    gross, shipping, cod_fee: codFee, returns: ret, net: gross - shipping - codFee - ret, status: 'Pending', paid_at: null, reference: null,
+    gross, shipping, cod_fee: codFee, returns: ret, wht, net: gross - shipping - codFee - ret - wht, status: 'Pending', paid_at: null, reference: null,
   };
   const row = await createRow(db, T.payouts, po, await moneyPerms(db, { merchantId: cust.$id, branchId: cust.branch_id }), ID.unique());
   const codTransactions = [];

@@ -34,6 +34,12 @@ const mapCustomer = (c) => ({
   iban: c.iban || '',
   creditLimit: Number(c.credit_limit) || 0,
   rateCard: c.rate_card,
+  // Account terms; null keeps the rate card values.
+  fuelPct: c.fuel_pct ?? null,
+  salesTaxPct: c.sales_tax_pct ?? null,
+  whtPct: c.wht_pct ?? null,
+  // Custom plan: own first-0.5 kg price per destination region (used by the booking form's live price).
+  customRates: c.rate_card === 'Custom' && c.custom_rates ? (() => { try { return JSON.parse(c.custom_rates); } catch { return null; } })() : null,
   discountPct: Number(c.discount_pct) || 0,
   joinedAt: c.created_at,
   pickups: (c.pickups || []).map((p) => ({ id: p.id, label: p.label, address: p.address, city: p.city, phone: p.phone || '' })),

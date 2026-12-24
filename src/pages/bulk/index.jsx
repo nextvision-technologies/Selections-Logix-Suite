@@ -115,7 +115,7 @@ const KINDS = {
         items: [{ name: str(row.item_name), sku: '', qty, unit: 'Pcs', value: price, hsCode: '' }],
         pieces: num(row.pieces) || 1, weight: num(row.weight_kg), length: 0, width: 0, height: 0, declaredValue: qty * price, packaging: 'none',
         service: crossBorder ? 'international' : planService || str(row.service).toLowerCase() || 'next-day',
-        courier: 'Selections Express', paymentType: rule.paymentType, cod: rule.paymentType === 'cod' ? num(row.cod_amount) : 0,
+        courier: 'NCL', paymentType: rule.paymentType, cod: rule.paymentType === 'cod' ? num(row.cod_amount) : 0,
         insurance: false, notes: str(row.notes) || 'Bulk import',
         payment: rule.method ? { method: rule.method, channel: '', reference: '', received: 0, change: 0 } : null,
       };

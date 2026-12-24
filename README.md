@@ -1,6 +1,6 @@
-# Selections Logix Suite
+# NCL - Niazi Cargo & Logistic
 
-**Ship. Collect. Control.** A logistics management app by Selections Technologies, covering courier booking, labels, rider dispatch, COD collection and merchant payouts.
+**Ship. Collect. Control.** A logistics management app by Niazi Cargo & Logistic (NCL), covering courier booking, labels, rider dispatch, COD collection and merchant payouts.
 
 Accounts, roles, branches, customer accounts, riders and staff are stored in Appwrite (Cloud, free plan). There is no sample data: shipments, COD and payouts and the other operational modules start empty and are saved in the browser until they move to the database.
 

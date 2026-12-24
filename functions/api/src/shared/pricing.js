@@ -166,6 +166,19 @@ function slabCharge(weight, slabs) {
  * Live quote. `input` amounts for cod/declaredValue are in `currency`.
  * Returns the breakdown in `currency`, rounded to 2 dp (whole rupees for PKR).
  */
+/**
+ * A custom plan's prices for one shipping plan: { region: { sameDay, nextDay, economy, international } }.
+ * Prices are kept per plan ({ cod: {...}, ftl: {...} }); without a matching plan the first one is used.
+ * An older flat { region: {...} } map applies to every plan.
+ */
+export function customRatesFor(rates, plan) {
+  if (!rates || typeof rates !== 'object') return null;
+  const plans = SHIPPING_PLANS.map((p) => p.value);
+  const keys = Object.keys(rates);
+  if (!keys.some((k) => plans.includes(k))) return rates;
+  return rates[plan] || rates[keys.find((k) => plans.includes(k))] || null;
+}
+
 export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
   const {
     originCity, destCity, service = 'next-day', weight = 0.5, length, width, height,
@@ -186,9 +199,13 @@ export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
   const pick = (key) => num(area.city?.[key]) ?? num(area.region?.[key]);
   const rule = area.city || area.region;
   const baseRate = pick(ZONE_KEY[effectiveService]) ?? (Number(zone[ZONE_KEY[effectiveService]]) || 0);
-  const fuelPct = pick('fuelPct') ?? (Number(card.fuelPct) || 0);
-  const taxPct = pick('taxPct') ?? (Number(card.taxPct) || 0);
-  const base = baseRate * discount * markup;
+  // The customer's own fuel surcharge and sales tax (account terms) come first, then area rules, then the card.
+  const fuelPct = num(override?.fuelPct) ?? pick('fuelPct') ?? (Number(card.fuelPct) || 0);
+  const taxPct = num(override?.taxPct) ?? pick('taxPct') ?? (Number(card.taxPct) || 0);
+  // A customer on a custom plan has their own first-0.5 kg price per destination region and service.
+  // It is the agreed price, so the discount and markup do not apply to it; blank falls back to the card.
+  const customRate = num(customRatesFor(override?.customRates, input.plan)?.[CITY_MAP[destCity]?.region]?.[ZONE_KEY[effectiveService]]);
+  const base = customRate ?? baseRate * discount * markup;
   const weightCharge = slabCharge(chargeable, card.slabs) * discount * markup;
   const fuel = ((base + weightCharge) * fuelPct) / 100;
   const remote = pick('remoteCharge') ?? (CITY_MAP[destCity]?.remote ? Number(card.remoteCharge) || 0 : 0);
@@ -222,6 +239,7 @@ export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
     fuelPct,
     taxPct,
     areaRule: rule ? { scope: rule.scope, value: rule.value } : null,
+    customRate: customRate != null,
     chargeableWeight: Math.round(chargeable * 100) / 100,
     effectiveService,
     rawTotal: total,

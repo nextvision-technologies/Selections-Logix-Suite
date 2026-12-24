@@ -15,6 +15,8 @@ export const CITIES = [
 
 export const CITY_MAP = Object.fromEntries(CITIES.map((c) => [c.name, c]));
 export const CITY_NAMES = CITIES.map((c) => c.name);
+// Provinces / states in delivery order; a custom customer plan prices each one.
+export const REGIONS = [...new Set(CITIES.map((c) => c.region))];
 
 // Delivery zones per city (dummy). Names match rider zones ("Lahore North") so a parcel can be routed to a rider.
 const zone = (city, side, areas) => ({ value: `${city} ${side}`, side, areas });

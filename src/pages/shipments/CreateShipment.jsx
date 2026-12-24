@@ -439,12 +439,15 @@ export function CreateShipment() {
     // eslint-disable-next-line
   }, [v.paymentType]);
 
-  const override = merchantOverrides.find((o) => o.merchantId === merchantId) || { discountPct: merchant?.discountPct };
+  const override = {
+    ...(merchantOverrides.find((o) => o.merchantId === merchantId) || { discountPct: merchant?.discountPct }),
+    customRates: merchant?.customRates || null, fuelPct: merchant?.fuelPct ?? null, taxPct: merchant?.salesTaxPct ?? null,
+  };
   const quoteFor = (service) => quote({
-    originCity, destCity, service, weight: v.weight, length: v.length, width: v.width, height: v.height,
+    originCity, destCity, service, weight: v.weight, length: v.length, width: v.width, height: v.height, plan: v.plan,
     cod: v.cod, declaredValue: v.declaredValue, insurance: v.insurance, packaging: v.packaging, currency,
   }, rateCard, override);
-  const quoteKey = JSON.stringify([originCity, destCity, v.service, v.weight, v.length, v.width, v.height, v.cod, v.declaredValue, v.insurance, v.packaging, currency, override?.discountPct]);
+  const quoteKey = JSON.stringify([originCity, destCity, v.service, v.weight, v.length, v.width, v.height, v.cod, v.declaredValue, v.insurance, v.packaging, currency, override?.discountPct, override.customRates, override.fuelPct, override.taxPct, v.plan]);
   // eslint-disable-next-line
   const q = useMemo(() => (originCity && destCity ? quoteFor(v.service) : null), [quoteKey, rateCard]);
   // eslint-disable-next-line
@@ -1206,7 +1209,8 @@ export function CreateShipment() {
               <PriceLine label="Packaging" value={q.packaging} currency={currency} />
               <PriceLine label={`Tax (${q.taxPct}%)`} value={q.tax} currency={currency} />
               <PriceLine label="Total" value={q.total} currency={currency} bold />
-              {override?.discountPct > 0 && <p className="mt-2 rounded bg-primary-light px-2 py-1 text-xs">Contract discount of {override.discountPct}% applied to freight.</p>}
+              {q.customRate && <p className="mt-2 rounded bg-primary-light px-2 py-1 text-xs">Custom plan price for this region used as base freight.</p>}
+              {!q.customRate && override?.discountPct > 0 && <p className="mt-2 rounded bg-primary-light px-2 py-1 text-xs">Contract discount of {override.discountPct}% applied to freight.</p>}
               <div className="mt-3 space-y-1 rounded-lg bg-surface p-2 text-xs">
                 {collectNow && <p className="flex justify-between"><span>Collect now</span><b>{fmtCurrency(due, currency)}</b></p>}
                 {v.paymentType !== 'topay' && method === 'credit' && <p>Billed to the account on the monthly invoice</p>}

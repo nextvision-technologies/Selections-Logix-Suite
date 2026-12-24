@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -47,27 +47,27 @@ export default function Login() {
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
-      <section className="relative flex flex-col justify-between overflow-hidden bg-gradient-to-br from-[#12204A] via-[#0B1530] to-[#070D1F] p-6 text-white lg:w-[46%] lg:p-12">
+      <section className="relative flex flex-col justify-between overflow-hidden bg-gradient-to-br from-[#991B1B] via-[#7F1D1D] to-[#450A0A] p-6 text-white lg:w-[46%] lg:p-12">
         <div aria-hidden className="absolute inset-0 bg-[radial-gradient(rgba(255,255,255,.07)_1px,transparent_1px)] [background-size:20px_20px]" />
-        <div className="absolute -end-24 -top-24 h-80 w-80 rounded-full bg-blue-600/25 blur-3xl" aria-hidden />
+        <div className="absolute -end-24 -top-24 h-80 w-80 rounded-full bg-primary/25 blur-3xl" aria-hidden />
         <div className="absolute -bottom-28 -start-20 h-80 w-80 rounded-full bg-primary/25 blur-3xl" aria-hidden />
-        <div className="relative animate-fade-up"><Logo dark /></div>
+        <a href="/" className="relative w-fit animate-fade-up" aria-label="Back to the website"><Logo dark /></a>
         <div className="relative mt-10 animate-fade-up lg:mt-0">
           <p className="mb-4 inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-primary ring-1 ring-white/15">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" aria-hidden /> Logistics, end to end
           </p>
           <h1 className="text-4xl leading-[1.1] text-white lg:text-6xl">Ship. Collect.<br /><span className="bg-gradient-to-r from-primary to-amber-300 bg-clip-text text-transparent">Control.</span></h1>
-          <p className="mt-4 max-w-md text-sm text-slate-300 lg:text-base">Courier, COD, cargo, warehouse, customs, returns, finance and support in one system.</p>
+          <p className="mt-4 max-w-md text-sm text-red-100 lg:text-base">Courier, COD, cargo, warehouse, customs, returns, finance and support in one system.</p>
           <ul className="mt-8 hidden gap-3 sm:grid sm:grid-cols-3 sm:gap-4">
             {[['Live tracking', 'Every parcel, every scan'], ['COD control', 'Rider to payout'], ['Role based', 'Six team roles']].map(([t, d]) => (
               <li key={t} className="rounded-2xl bg-white/[.06] p-4 ring-1 ring-white/10 backdrop-blur">
                 <p className="font-brand text-sm font-bold text-white">{t}</p>
-                <p className="mt-0.5 text-xs text-slate-400">{d}</p>
+                <p className="mt-0.5 text-xs text-red-200">{d}</p>
               </li>
             ))}
           </ul>
         </div>
-        <p className="relative mt-6 hidden text-xs font-medium text-slate-400 lg:block">© Selections Technologies</p>
+        <p className="relative mt-6 hidden text-xs font-medium text-red-200 lg:block">© Niazi Cargo &amp; Logistic</p>
       </section>
 
       <section className="flex flex-1 items-center justify-center bg-white p-6 sm:p-10">
@@ -107,9 +107,9 @@ export default function Login() {
           </form>
           <p className="mt-4 text-xs text-ink-muted">Accounts are created by the Super Admin. Forgot your password? Ask your administrator to reset it.</p>
 
-          <Link to="/track" className="mt-5 flex items-center justify-center gap-2 text-sm font-medium text-ink-muted hover:text-ink">
+          <a href="/track" className="mt-5 flex items-center justify-center gap-2 text-sm font-medium text-ink-muted hover:text-ink">
             <PackageSearch size={16} aria-hidden /> Track a parcel
-          </Link>
+          </a>
         </div>
       </section>
     </div>

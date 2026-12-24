@@ -60,7 +60,7 @@ export async function exportPDF(rows, columns, filename = 'export', title = file
     doc.setFont('helvetica', 'normal');
   };
 
-  doc.setFont('helvetica', 'bold').setFontSize(13).text(`Selections Logix Suite - ${title}`, margin, y);
+  doc.setFont('helvetica', 'bold').setFontSize(13).text(`Niazi Cargo & Logistic - ${title}`, margin, y);
   y += 12;
   doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(107, 114, 128);
   doc.text(`${rows.length} records - generated ${new Date().toLocaleString()}`, margin, y);

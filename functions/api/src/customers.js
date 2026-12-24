@@ -44,7 +44,51 @@ function customerData(c) {
   assert(data.credit_limit >= 0, 'Credit limit cannot be negative');
   assert(['Active', 'Inactive', 'Suspended'].includes(data.status), 'Choose a valid status');
   assert(['Pending', 'Verified', 'Rejected'].includes(data.kyc_status), 'Choose a valid KYC status');
+  if (data.rate_card === 'Custom') data.custom_rates = customRatesJson(c.custom_rates);
+  // Account terms: own fuel surcharge and sales tax on delivery charges, and withholding tax on COD.
+  data.fuel_pct = pctOrNull(c.fuel_pct, 'Fuel surcharge');
+  data.sales_tax_pct = pctOrNull(c.sales_tax_pct, 'Sales tax');
+  data.wht_pct = pctOrNull(c.wht_pct, 'Withholding tax');
   return data;
+}
+
+const RATE_KEYS = ['sameDay', 'nextDay', 'economy', 'international'];
+
+/**
+ * Custom plan prices as JSON: { plan: { region: { sameDay, nextDay, economy, international } } }
+ * (first 0.5 kg, PKR). Blank values are dropped; at least one price is required.
+ */
+function customRatesJson(value) {
+  let input = value;
+  if (typeof input === 'string') { try { input = JSON.parse(input || '{}'); } catch { input = null; } }
+  assert(input && typeof input === 'object' && !Array.isArray(input), 'Custom prices are not valid');
+  const out = {};
+  for (const [plan, regions] of Object.entries(input)) {
+    assert(PLANS.includes(plan), `Custom prices: unknown shipping plan "${plan}"`);
+    if (!regions || typeof regions !== 'object') continue;
+    for (const [region, prices] of Object.entries(regions)) {
+      assert(/^[A-Za-z][A-Za-z ]{1,29}$/.test(region), `Custom prices: unknown region "${region}"`);
+      if (!prices || typeof prices !== 'object') continue;
+      for (const k of RATE_KEYS) {
+        if (prices[k] === '' || prices[k] == null) continue;
+        const n = Number(prices[k]);
+        assert(Number.isFinite(n) && n >= 0 && n <= 1000000, `${region}: prices must be between 0 and 1,000,000`);
+        ((out[plan] ||= {})[region] ||= {})[k] = n;
+      }
+    }
+  }
+  assert(Object.keys(out).length, 'Enter at least one custom price, or choose another rate card');
+  const json = JSON.stringify(out);
+  assert(json.length <= 4000, 'Too many custom prices');
+  return json;
+}
+
+/** Optional percentage: blank keeps the rate card default (null). */
+function pctOrNull(value, label) {
+  if (value === '' || value == null) return null;
+  const n = Number(value);
+  assert(Number.isFinite(n) && n >= 0 && n <= 100, `${label} must be between 0 and 100`);
+  return n;
 }
 
 function pickupData(p, i, customerId) {
@@ -90,6 +134,8 @@ export async function saveCustomer(ctx, me, payload) {
   const { db } = ctx;
   const data = customerData(payload.customer || {});
   const existing = payload.id ? await loadCustomer(db, payload.id) : null;
+  // Leaving the custom plan clears its prices (only sent when the column already holds some).
+  if (data.rate_card !== 'Custom' && existing?.custom_rates) data.custom_rates = null;
   // Create by super admin or a branch manager (own branch only). The merchant reads only.
   const allowed = isSuper(me) || (isManagerOf(me, data.branch_id) && (!existing || isManagerOf(me, existing.branch_id)));
   if (!allowed) throw new ApiError('You do not have permission to make this change.', 403);

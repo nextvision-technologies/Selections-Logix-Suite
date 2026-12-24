@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Selections Logix Suite - logistics management (Appwrite). Ship. Collect. Control.",
+  "description": "NCL - Niazi Cargo & Logistic: logistics management (Appwrite). Ship. Collect. Control.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

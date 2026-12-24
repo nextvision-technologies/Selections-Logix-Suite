@@ -10,7 +10,7 @@
     font-feature-settings: 'cv11', 'ss01';
     /* A soft brand wash at the top so the canvas is not flat grey. */
     background-image: radial-gradient(1200px 400px at 85% -120px, rgba(250, 204, 21, .10), transparent 70%),
-      radial-gradient(900px 380px at 10% -160px, rgba(37, 99, 235, .07), transparent 70%);
+      radial-gradient(900px 380px at 10% -160px, rgba(220, 38, 38, .06), transparent 70%);
     background-attachment: fixed;
   }
   :focus-visible { outline: 2px solid #0F172A; outline-offset: 2px; border-radius: 6px; }
