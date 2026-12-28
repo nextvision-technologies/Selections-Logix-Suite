@@ -6,6 +6,7 @@
 import { ApiError, friendly, loadCaller, sdk } from './context.js';
 import { bootstrap, deleteBranch, saveBranch, savePricing } from './admin.js';
 import { deleteCustomer, deleteDocument, documentLink, registerDocument, saveCustomer, saveReceiver, setCustomerStatus, updateReceiver } from './customers.js';
+import { chat } from './chat.js';
 import { createUser, setUserPassword, touchLogin, updateUser } from './users.js';
 import {
   addNote, assignRider, changeStatus, createPayout, createShipment, markPayoutPaid, reconcileDeposit, recordDeposit, setPayoutStatus, track,
@@ -48,6 +49,17 @@ export default async ({ req, res, log, error }) => {
   // Public tracking needs no login; it returns only status, cities and history.
   if (body.action === 'track') {
     try { return res.json(await track(sdk(req), body)); } catch (e) { error(`track: ${e?.message || e}`); return res.json({ error: 'Tracking is not available right now' }, 500); }
+  }
+  // The chatbot is open to everyone; a signed-in caller can also ask about their own parcels.
+  if (body.action === 'chat') {
+    try {
+      const ctx = sdk(req);
+      const me = req.headers['x-appwrite-user-id'] ? (await loadCaller(ctx, req).catch(() => ({ me: null }))).me : null;
+      return res.json(await chat(ctx, me, body));
+    } catch (e) {
+      error(`chat: ${e?.message || e}`);
+      return res.json({ reply: 'Maazrat, abhi thori der ke liye jawab nahi de pa raha. Thori der baad dobara try karein, ya Contact page se hamari team se baat kar lein. Shukriya!' });
+    }
   }
   const handler = ACTIONS[body.action];
   if (!handler) return res.json({ error: `Unknown action: ${body.action}` }, 400);

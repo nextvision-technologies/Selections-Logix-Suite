@@ -85,7 +85,27 @@ export default function PublicLayout() {
           </div>
         </div>
         <div className="border-t border-white/10">
-          <p className="mx-auto max-w-6xl px-4 py-4 text-xs text-red-200 sm:px-6">© {new Date().getFullYear()} {COMPANY.name} ({COMPANY.short}). {COMPANY.tagline}</p>
+          <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-4 text-xs text-red-200 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:pe-24">
+            <p>© {new Date().getFullYear()} {COMPANY.name} ({COMPANY.short}). {COMPANY.tagline}</p>
+            <a
+              href="https://www.nextvision-technologies.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex w-fit items-center gap-2.5 rounded-full border border-white/15 bg-black/25 px-4 py-2 text-sm transition hover:border-white/30 hover:bg-black/35"
+            >
+              <span className="text-slate-300">Powered by</span>
+              <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden>
+                <defs>
+                  <linearGradient id="nv-grad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#EC4899" />
+                    <stop offset="100%" stopColor="#7C3AED" />
+                  </linearGradient>
+                </defs>
+                <path d="M4 21V3h4.2l7.6 11.2V3H20v18h-4.2L8.2 9.8V21z" fill="url(#nv-grad)" />
+              </svg>
+              <span className="font-bold text-white">Next Vision Technologies</span>
+            </a>
+          </div>
         </div>
       </footer>
     </div>

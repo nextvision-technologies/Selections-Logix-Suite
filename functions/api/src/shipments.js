@@ -5,7 +5,7 @@
 // Who sees a row (read permissions): Super Admin and accountants everything; branch managers and
 // warehouse staff of the origin or destination branch; the merchant who owns it; the assigned riders.
 import {
-  ApiError, ID, LABEL, Query, Role, T, createRow, getRowOrNull, isActive, isSuper, listAll, nextCode, read, updateRow,
+  ApiError, ID, LABEL, Query, Role, T, createRow, customerPerms, getRowOrNull, isActive, isSuper, listAll, nextCode, read, updateRow,
 } from './context.js';
 import { assert, checkPhone, last10, nz } from './validate.js';
 import { CITY_MAP } from './shared/geo.js';
@@ -106,6 +106,44 @@ async function saveShipment(ctx, sh, permsChanged = false) {
   return toShipment(row);
 }
 
+// ---------------------------------------------------------------- address book
+// Every booking keeps its sender and its receiver, so the next booking finds them by phone.
+// They share the receivers table; customer_id says whose book a row is in:
+//   <customer id>          receivers of that customer account
+//   retail                 receivers of walk-in (Retail) bookings
+//   sender:<customer id>   senders used on that account
+//   sender:retail          walk-in senders
+export const RETAIL_BOOK = 'retail';
+const CNIC_RE = /^\d{5}-\d{7}-\d$/;
+/** Account books are read like the account; walk-in books by booking staff and finance. */
+export const contactPerms = (cust) => (cust ? customerPerms(cust) : read([
+  Role.label(LABEL.super_admin), Role.label(LABEL.accountant), Role.label(LABEL.branch_manager), Role.label(LABEL.warehouse),
+]));
+
+/** Adds or refreshes one contact. Never fails the booking: a problem here is only logged. */
+async function keepContact(db, me, book, cust, p) {
+  try {
+    const key = last10(p.phone);
+    if (key.length !== 10 || !nz(p.name) || !nz(p.address) || !nz(p.city)) return;
+    const cut = (v, n) => (nz(v) ? String(v).trim().slice(0, n) : null);
+    const alt = last10(p.altPhone || p.alt_phone || '');
+    const data = {
+      customer_id: book, phone: cut(p.phone, 20), phone_key: key, name: cut(p.name, 80), address: cut(p.address, 250), city: cut(p.city, 60),
+      alt_phone: alt.length === 10 && alt !== key ? cut(p.altPhone || p.alt_phone, 20) : null,
+      landmark: cut(p.landmark, 120), zone: cut(p.zone, 60), last_used_at: nowISO(),
+    };
+    const cnic = CNIC_RE.test(String(p.cnic || '')) ? p.cnic : null;
+    const [existing] = await listAll(db, T.receivers, [Query.equal('customer_id', book), Query.equal('phone_key', key), Query.limit(1)]);
+    if (existing) {
+      await updateRow(db, T.receivers, existing.$id, { ...data, cnic: cnic || existing.cnic || null, shipments_count: (existing.shipments_count || 0) + 1 }, contactPerms(cust));
+    } else {
+      await createRow(db, T.receivers, { ...data, cnic, shipments_count: 1, created_by: me.id }, contactPerms(cust));
+    }
+  } catch (e) {
+    console.error(`address book (${book}): ${e?.message || e}`);
+  }
+}
+
 // ---------------------------------------------------------------- booking
 /** A customer's custom plan prices ({ region: { service: price } }), or null on a standard card. */
 function customRatesOf(cust) {
@@ -119,20 +157,32 @@ async function rateCard(db) {
   try { return { ...DEFAULT_RATE_CARD, ...JSON.parse(row.card) }; } catch { return DEFAULT_RATE_CARD; }
 }
 
-/** form: the Create Shipment form values. The server prices it and assigns the AWB. */
+/**
+ * form: the Create Shipment form values. The server prices it and assigns the AWB.
+ * Corporate: booked for a customer account (its plan, payment types and rate card).
+ * Retail: a walk-in sender with no account, booked at a branch counter on the standard rate card, paid now.
+ */
 export async function createShipment(ctx, me, { form = {} }) {
   const { db } = ctx;
-  const cust = form.merchantId ? await getRowOrNull(db, T.customers, form.merchantId) : null;
-  assert(cust, 'Choose the customer account');
-  assert(cust.status === 'Active', 'This customer account is not active');
-  const allowed = isSuper(me) || (me.role === 'merchant' && cust.profile_id === me.id) || (me.role === 'branch_manager' && cust.branch_id === me.branch_id);
-  if (!allowed) throw new ApiError('You cannot book for this customer account.', 403);
-
+  const retail = form.bookingType === 'retail';
   const sender = form.sender || {};
   const receiver = form.receiver || {};
   const origin = CITY_MAP[sender.city];
   const dest = CITY_MAP[receiver.city];
   assert(origin && dest, 'Choose the sender and receiver cities');
+
+  let cust = null;
+  if (retail) {
+    // Counter bookings: the Super Admin anywhere, branch staff at their own branch.
+    const allowed = isSuper(me) || (['branch_manager', 'warehouse'].includes(me.role) && me.branch_id === origin.branchId);
+    if (!allowed) throw new ApiError('Retail bookings are made by staff at the sender city\'s branch.', 403);
+  } else {
+    cust = form.merchantId ? await getRowOrNull(db, T.customers, form.merchantId) : null;
+    assert(cust, 'Choose the customer account');
+    assert(cust.status === 'Active', 'This customer account is not active');
+    const allowed = isSuper(me) || (me.role === 'merchant' && cust.profile_id === me.id) || (me.role === 'branch_manager' && cust.branch_id === me.branch_id);
+    if (!allowed) throw new ApiError('You cannot book for this customer account.', 403);
+  }
   assert(nz(sender.name) && nz(sender.address) && nz(receiver.name) && nz(receiver.address), 'Sender and receiver need a name and an address');
   checkPhone(nz(sender.phone));
   checkPhone(nz(receiver.phone));
@@ -147,8 +197,12 @@ export async function createShipment(ctx, me, { form = {} }) {
   const currency = dest.currency;
 
   // Payment must match a payment type on the account (when the account has them).
-  const terms = Array.isArray(cust.payment_types) ? cust.payment_types : [];
-  const payTerm = nz(form.payTerm);
+  const terms = retail ? [] : Array.isArray(cust.payment_types) ? cust.payment_types : [];
+  const payTerm = retail ? null : nz(form.payTerm);
+  if (retail) {
+    assert((form.paymentType || 'prepaid') === 'prepaid', 'Retail bookings are paid at the counter (no COD or To-Pay)');
+    assert(['cash', 'online'].includes(form.payment?.method), 'Retail bookings are paid by cash or online transfer');
+  }
   if (terms.length) {
     assert(payTerm && terms.includes(payTerm), 'Choose a payment type that is enabled on this customer account');
     const rule = TERM_RULES[payTerm];
@@ -160,10 +214,11 @@ export async function createShipment(ctx, me, { form = {} }) {
   const cod = paymentType === 'cod' ? Number(form.cod) || 0 : 0;
   assert(paymentType !== 'cod' || cod > 0, 'Enter the COD amount');
 
+  const plan = retail ? null : nz(form.plan);
   const q = quote({
-    originCity: sender.city, destCity: receiver.city, service, weight, length: form.length, width: form.width, height: form.height, plan: nz(form.plan),
+    originCity: sender.city, destCity: receiver.city, service, weight, length: form.length, width: form.width, height: form.height, plan,
     cod, declaredValue: form.declaredValue, insurance: form.insurance, packaging: form.packaging, currency,
-  }, await rateCard(db), {
+  }, await rateCard(db), retail ? null : {
     discountPct: Number(cust.discount_pct) || 0, customRates: customRatesOf(cust),
     // The customer's own terms; null keeps the rate card values.
     fuelPct: cust.fuel_pct ?? null, taxPct: cust.sales_tax_pct ?? null,
@@ -178,12 +233,12 @@ export async function createShipment(ctx, me, { form = {} }) {
   const awb = `SLX${await nextCode(db, 'awb', 100000)}`;
 
   const sh = {
-    id: awb, awb, merchantId: cust.$id, originBranchId: origin.branchId, destBranchId: dest.branchId,
+    id: awb, awb, merchantId: cust ? cust.$id : null, bookingType: retail ? 'retail' : 'corporate', originBranchId: origin.branchId, destBranchId: dest.branchId,
     originCity: sender.city, destCity: receiver.city, courier: nz(form.courier) || 'NCL',
     service, status: STATUS.BOOKED, currency,
     sender: { name: nz(sender.name), phone: nz(sender.phone), address: nz(sender.address), city: sender.city },
     receiver: { ...receiver, region: dest.region },
-    productType: nz(form.productType) || 'parcel', plan: nz(form.plan), payTerm,
+    productType: nz(form.productType) || 'parcel', plan, payTerm,
     parcel: {
       weight, length: Number(form.length) || 0, width: Number(form.width) || 0, height: Number(form.height) || 0,
       declaredValue: Number(form.declaredValue) || 0,
@@ -200,6 +255,12 @@ export async function createShipment(ctx, me, { form = {} }) {
     activity: [{ at: created, by, text: `Shipment ${awb} created${payment ? ` (${payment.status})` : ''}` }],
   };
   const row = await createRow(db, T.shipments, toRow(sh), await shipmentPerms(db, sh), awb);
+  // Keep both people for the next booking (found by phone as it is typed).
+  const book = cust ? cust.$id : RETAIL_BOOK;
+  await Promise.all([
+    keepContact(db, me, `sender:${book}`, cust, sh.sender),
+    keepContact(db, me, book, cust, receiver),
+  ]);
   return { shipment: toShipment(row) };
 }
 

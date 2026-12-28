@@ -14,13 +14,15 @@ import { FieldError } from '../../components/forms/EntityForm.jsx';
 import { RecordNotFound } from '../../components/layout/Fallbacks.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
-import { CITY_NAMES, CITY_MAP, REGIONS } from '../../data/geo.js';
+import { CITY_NAMES, CITY_MAP } from '../../data/geo.js';
 import { useData } from '../../store/dataStore.js';
 import { formatCnic, fmtCurrency, fmtDate } from '../../utils/format.js';
 import { syncFromDb } from '../../hooks/useDbSync.js';
 import { prepareDocuments } from '../../utils/pdfCompress.js';
 import { useFormDraft } from '../../hooks/useFormDraft.js';
-import { PAYMENT_TERMS, SERVICES, normalizePlans, paymentTermsFor, quote, SHIPPING_PLANS } from '../../utils/pricing.js';
+import {
+  DEFAULT_SLAB_CARD, FLAT_UP_TO, PAYMENT_TERMS, isFlatPlan, SERVICES, SLAB_ZONES, isSlabCard, normalizePlans, paymentTermsFor, quote, SHIPPING_PLANS,
+} from '../../utils/pricing.js';
 import {
   BUSINESS_NAME_MESSAGE, IBAN_MESSAGE, NTN_MESSAGE, PASSWORD_MESSAGE, cleanNtnInput, cleanPhoneInput, isBusinessName, isEmail, isIban, isNtn,
   isStrongPassword, normalizeIban, phoneInputProps, zCnicOptional, zEmailOptional, zPersonName, zPersonNameOptional, zPhone, zPhoneOptional,
@@ -33,6 +35,16 @@ import {
 const req = (label, max = 200) => z.string().trim().min(1, `${label} is required`).max(max, `${label} must be at most ${max} characters`);
 const opt = (label, max = 200) => z.string().trim().max(max, `${label} must be at most ${max} characters`);
 const address = (label) => req(label, 250).refine((v) => v.length >= 5, `${label} is too short`);
+const priceStr = z.string().trim().refine((v) => v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0), 'Enter a price of 0 or more, or leave it empty');
+const MAX_SLABS = 12;
+const MAX_DEST_COLUMNS = 16;
+/** A new weight-slab card, filled with the company's standard slab prices (edit them per customer). */
+const blankSlabCard = (plan) => {
+  // Full Truck Load is priced per truck: one empty price row for any weight.
+  if (isFlatPlan(plan)) return { flat: true, columns: [], slabs: [{ upTo: String(FLAT_UP_TO), city: '', province: '', other: '', cols: [] }], extra: { step: '0.5', city: '', province: '', other: '', cols: [] } };
+  const str = (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, String(v)]));
+  return { slabs: DEFAULT_SLAB_CARD.slabs.map(str), extra: str(DEFAULT_SLAB_CARD.extra) };
+};
 
 const pickupSchema = z.object({
   id: z.string().optional(),
@@ -98,8 +110,32 @@ const schema = z.object({
   branch_id: req('Branch'),
   banks: z.array(bankSchema).max(MAX_BANKS, `At most ${MAX_BANKS} bank accounts`),
   rate_card: z.string().min(1, 'Choose how this customer is priced: pick a rate card below'),
-  // Custom plan: plan -> region -> service -> first 0.5 kg price (strings, so an empty box stays empty).
-  custom_rates: z.record(z.record(z.record(z.string().trim().refine((v) => v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0), 'Enter a price of 0 or more, or leave it empty')))),
+  // Custom plan: per shipping plan, a weight-slab card (strings, so an empty box stays empty):
+  // { slabs: [{ upTo, city, province, other, cols }], extra: { step, city, province, other, cols }, columns: [{ scope, value }] }.
+  // `columns` are extra destinations (a province or a city) with their own prices, kept in each row's `cols`.
+  custom_rates: z.preprocess(
+    (v) => Object.fromEntries(Object.entries(v || {}).filter(([, card]) => isSlabCard(card))),
+    z.record(z.object({
+      slabs: z.array(z.object({
+        upTo: z.string().trim().refine((v) => Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= FLAT_UP_TO, 'Enter the weight in kg (more than 0)'),
+        city: priceStr, province: priceStr, other: priceStr, cols: z.array(priceStr).optional(),
+      })).max(MAX_SLABS, `At most ${MAX_SLABS} weight slabs`),
+      extra: z.object({
+        step: z.string().trim().refine((v) => v === '' || (Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 100), 'Enter the extra weight step in kg, e.g. 0.5'),
+        city: priceStr, province: priceStr, other: priceStr, cols: z.array(priceStr).optional(),
+      }),
+      columns: z.array(z.object({ scope: z.enum(['region', 'city']), value: z.string() })).max(MAX_DEST_COLUMNS).optional(),
+      flat: z.boolean().optional(),
+    }).superRefine((card, ctx) => {
+      const seen = {};
+      card.slabs.forEach((s, i) => {
+        const w = Number(s.upTo);
+        if (seen[w] !== undefined) ctx.addIssue({ code: 'custom', path: ['slabs', i, 'upTo'], message: `${w} kg is already slab ${seen[w] + 1}` });
+        else seen[w] = i;
+      });
+    })),
+  ),
+  legacy_rates: z.string().optional(),
   // Account terms. Blank fuel keeps the rate card's value.
   fuel_pct: pctField('Fuel surcharge'),
   sales_tax_pct: pctField('Sales tax'),
@@ -134,20 +170,40 @@ const blankContact = () => ({ name: '', designation: '', phone: '', email: '' })
 
 const EMPTY = {
   business_name: '', shipping_plans: [], payment_types: [], owner_name: '', cnic: '', ntn: '', phone: '', email: '', office_address: '', city: '', branch_id: '',
-  banks: [{ bank_name: '', account_title: '', iban: '' }], rate_card: '', custom_rates: {}, fuel_pct: '', sales_tax_pct: '2', wht_pct: '', discount_pct: 0, credit_limit: 0, status: 'Active', kyc_status: 'Pending', notes: '',
+  banks: [{ bank_name: '', account_title: '', iban: '' }], rate_card: '', custom_rates: {}, legacy_rates: '', fuel_pct: '', sales_tax_pct: '2', wht_pct: '', discount_pct: 0, credit_limit: 0, status: 'Active', kyc_status: 'Pending', notes: '',
   pickups: [blankPickup()], contacts: [blankContact()], create_login: false, login_password: '',
 };
 
 const s = (v) => v ?? '';
 const PLAN_KEYS = SHIPPING_PLANS.map((p) => p.value);
-/** Saved custom prices -> form values (strings). An older flat { region: {...} } map is read as the COD plan. */
+/**
+ * Saved custom prices -> form values (strings). Weight-slab cards are edited here; older region-wise
+ * prices are kept as they are (legacy) and keep working until a slab card is saved for the customer.
+ */
 const ratesFromDb = (json) => {
   let v = {};
   try { v = typeof json === 'string' ? JSON.parse(json || '{}') : json || {}; } catch { v = {}; }
   if (Object.keys(v).length && !Object.keys(v).some((k) => PLAN_KEYS.includes(k))) v = { cod: v };
-  const str = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, n]) => [k, String(n)]));
-  return Object.fromEntries(Object.entries(v).map(([plan, regions]) => [plan, Object.fromEntries(Object.entries(regions || {}).map(([r, p]) => [r, str(p)]))]));
+  const str = (n) => (n === undefined || n === null ? '' : String(n));
+  const rates = {};
+  const legacy = {};
+  for (const [plan, card] of Object.entries(v)) {
+    if (isSlabCard(card)) {
+      const columns = (card.columns || []).map((c) => ({ scope: c.scope, value: c.value }));
+      const cols = (r) => columns.map((_, i) => str(r?.cols?.[i]));
+      rates[plan] = {
+        ...(card.flat ? { flat: true } : {}),
+        columns,
+        slabs: card.slabs.map((s) => ({ upTo: str(s.upTo), city: str(s.city), province: str(s.province), other: str(s.other), cols: cols(s) })),
+        extra: { step: str(card.extra?.step ?? 0.5), city: str(card.extra?.city), province: str(card.extra?.province), other: str(card.extra?.other), cols: cols(card.extra) },
+      };
+    } else if (card && typeof card === 'object' && Object.keys(card).length) legacy[plan] = card;
+  }
+  return { rates, legacy: Object.keys(legacy).length ? JSON.stringify(legacy) : '' };
 };
+/** How many price boxes of a slab card are filled. */
+const slabFilled = (card) => [...(card?.slabs || []), card?.extra || {}]
+  .reduce((n, r) => n + SLAB_ZONES.filter(([k]) => hasValue(r?.[k])).length + (r?.cols || []).filter(hasValue).length, 0);
 const pctFromDb = (n) => (n === null || n === undefined ? '' : String(n));
 
 const fromDb = (c) => ({
@@ -158,7 +214,7 @@ const fromDb = (c) => ({
   banks: c.bank_accounts?.length
     ? c.bank_accounts.map((b) => ({ bank_name: s(b.bank_name), account_title: s(b.account_title), iban: s(b.iban) }))
     : [{ bank_name: s(c.bank_name), account_title: s(c.account_title), iban: s(c.iban) }],
-  rate_card: c.rate_card || 'Standard', custom_rates: ratesFromDb(c.custom_rates),
+  rate_card: c.rate_card || 'Standard', custom_rates: ratesFromDb(c.custom_rates).rates, legacy_rates: ratesFromDb(c.custom_rates).legacy,
   fuel_pct: pctFromDb(c.fuel_pct), sales_tax_pct: pctFromDb(c.sales_tax_pct), wht_pct: pctFromDb(c.wht_pct), discount_pct: Number(c.discount_pct), credit_limit: Number(c.credit_limit),
   status: c.status, kyc_status: c.kyc_status, notes: s(c.notes),
   pickups: c.pickups?.length ? c.pickups.map((p) => ({
@@ -223,7 +279,7 @@ const RATE_CARD_INFO = {
   Standard: 'The system rate card prices.',
   'Merchant Plus': 'System rate card prices, with this customer\'s discount.',
   'Corporate Contract': 'System rate card prices, with the contract discount.',
-  Custom: 'Your own first 0.5 kg price for each region and service.',
+  Custom: 'Your own weight-slab prices: within city, same province and other provinces.'
 };
 const RATE_CARD_ORDER = ['Custom', 'Standard', 'Merchant Plus', 'Corporate Contract'];
 // A price box counts only when something is typed in it (untouched boxes are undefined).
@@ -247,9 +303,15 @@ const SUB_LABELS = {
 const labelFor = (path) => {
   const [top, a, b] = path.split('.');
   if (top === 'custom_rates' && a) {
-    const c = path.split('.')[3];
+    const parts = path.split('.');
+    const kind = parts[2];
+    const field = kind === 'slabs' ? parts[4] : parts[3];
     const plan = SHIPPING_PLANS.find((x) => x.value === a)?.label || a;
-    return `Custom price · ${plan}${b ? ` · ${b}` : ''}${c ? ` · ${(SERVICE_COLS.find(([k]) => k === c) || [])[1] || c}` : ''}`;
+    const where = kind === 'slabs' ? ` · weight row ${Number(parts[3]) + 1}` : kind === 'extra' ? ' · additional weight' : '';
+    const colAt = kind === 'slabs' ? parts[5] : parts[4];
+    const colLabel = field === 'upTo' ? 'weight (kg)' : field === 'step' ? 'step (kg)' : field === 'cols' ? `destination column ${Number(colAt) + 1}`
+      : SLAB_ZONES.find(([z]) => z === field)?.[2];
+    return `Custom price · ${plan}${where}${colLabel ? ` · ${colLabel}` : ''}`;
   }
   if (GROUP_LABELS[top] && a !== undefined && /^\d+$/.test(a)) return `${GROUP_LABELS[top]} ${Number(a) + 1} · ${SUB_LABELS[b] || b || ''}`.trim();
   return FIELD_LABELS[top] || top;
@@ -431,12 +493,68 @@ export function CustomerForm() {
   const customRates = watch('custom_rates') || {};
   const whtPct = Number(watch('wht_pct')) || 0;
   const pctOrNullClient = (v) => (String(v ?? '').trim() === '' ? null : Number(v));
-  // First 0.5 kg standard price into a region (shown as the placeholder), from the busiest origin city.
-  const standardPrice = (region, key) => {
-    const city = Object.values(CITY_MAP).find((c) => c.region === region)?.name;
-    if (!city) return 0;
-    return quote({ originCity: watch('city') || 'Lahore', destCity: city, service: { sameDay: 'same-day', nextDay: 'next-day', economy: 'economy', international: 'international' }[key], weight: 0.5 }, systemCard, { discountPct }).base;
+  // The weight-slab card being edited; a plan gets an empty card (0.5, 1, 1.5, 2 kg) the first time it is opened.
+  const activeCard = isSlabCard(customRates[activePlan]) ? customRates[activePlan] : null;
+  const lastSlab = Math.max(0, ...(activeCard?.slabs || []).map((r) => Number(r.upTo) || 0));
+  // Also re-checked after a draft or saved record loads, so an empty card (e.g. from an older draft) gets the prices too.
+  const flat = isFlatPlan(activePlan);
+  const needsDefaults = rateCard === 'Custom' && chosenPlans.length > 0
+    && (!activeCard || Boolean(activeCard.flat) !== flat || (!flat && slabFilled(activeCard) === 0));
+  useEffect(() => {
+    if (needsDefaults) setValue(`custom_rates.${activePlan}`, blankSlabCard(activePlan), { shouldDirty: true });
+    // eslint-disable-next-line
+  }, [needsDefaults, activePlan]);
+  // Standard (system card) next-day price at a weight, for a sample lane in each zone (placeholders).
+  const standardSlab = (zoneId, weight) => {
+    const from = CITY_MAP[watch('city')] ? watch('city') : 'Lahore';
+    const home = CITY_MAP[from];
+    const all = Object.values(CITY_MAP).filter((c) => c.country === home.country);
+    const to = zoneId === 'A' ? from : zoneId === 'B' ? all.find((c) => c.region === home.region && c.name !== from)?.name : all.find((c) => c.region !== home.region)?.name;
+    if (!to) return 0;
+    const q = quote({ originCity: from, destCity: to, service: 'next-day', weight }, systemCard, { discountPct });
+    return q.base + q.weight;
   };
+  // Destination columns: a province or a city that gets its own prices (e.g. Sindh, or just Multan).
+  const homeCity = CITY_MAP[watch('city')] || CITY_MAP.Lahore;
+  const domestic = Object.values(CITY_MAP).filter((c) => c.country === homeCity.country);
+  const destColumns = activeCard?.columns || [];
+  const destTaken = (scope, value) => destColumns.some((c) => c.scope === scope && c.value === value);
+  /** What an empty box of a destination column uses: for a city, its province's column if filled, else the zone price. */
+  const fallbackFor = (c, r) => {
+    if (c.scope === 'city') {
+      const at = destColumns.findIndex((x) => x.scope === 'region' && x.value === CITY_MAP[c.value]?.region);
+      if (at >= 0 && hasValue(r?.cols?.[at])) return r.cols[at];
+    }
+    return r?.[fallbackKey(c)];
+  };
+  const fallbackKey = ({ scope, value }) => {
+    if (scope === 'city') {
+      if (value === homeCity.name) return 'city';
+      return CITY_MAP[value]?.region === homeCity.region ? 'province' : 'other';
+    }
+    return value === homeCity.region ? 'province' : 'other';
+  };
+  const updateCard = (fn) => {
+    const card = getValues(`custom_rates.${activePlan}`);
+    const pad = (r) => ({ ...r, cols: (card.columns || []).map((_, i) => r?.cols?.[i] ?? '') });
+    setValue(`custom_rates.${activePlan}`, fn({ ...card, slabs: card.slabs.map(pad), extra: pad(card.extra) }), { shouldDirty: true });
+  };
+  const addDestination = (key) => {
+    const [scope, value] = key.split(':');
+    if (!value || destTaken(scope, value)) return;
+    updateCard((card) => ({
+      ...card,
+      columns: [...(card.columns || []), { scope, value }],
+      slabs: card.slabs.map((r) => ({ ...r, cols: [...r.cols, ''] })),
+      extra: { ...card.extra, cols: [...card.extra.cols, ''] },
+    }));
+  };
+  const removeDestination = (at) => updateCard((card) => ({
+    ...card,
+    columns: card.columns.filter((_, i) => i !== at),
+    slabs: card.slabs.map((r) => ({ ...r, cols: r.cols.filter((_, i) => i !== at) })),
+    extra: { ...card.extra, cols: card.extra.cols.filter((_, i) => i !== at) },
+  }));
   const [calc, setCalc] = useState({ plan: 'cod', from: 'Lahore', to: 'Karachi', service: 'next-day', weight: '0.5', cod: '3000' });
   const live = quote(
     { originCity: calc.from, destCity: calc.to, service: calc.service, weight: Number(calc.weight) || 0.5, cod: Number(calc.cod) || 0, plan: calc.plan },
@@ -500,7 +618,8 @@ export function CustomerForm() {
     }
     let ratesOk = true;
     if (step === 1 && getValues('rate_card') === 'Custom') {
-      const any = Object.values(getValues('custom_rates') || {}).some((plan) => Object.values(plan || {}).some((r) => Object.values(r || {}).some(hasValue)));
+      const plans = getValues('shipping_plans') || [];
+      const any = Object.entries(getValues('custom_rates') || {}).some(([pl, card]) => plans.includes(pl) && slabFilled(card) > 0) || Boolean(getValues('legacy_rates'));
       if (!any) { setError('custom_rates', { type: 'custom', message: 'Enter at least one price in the custom plan table, or choose another rate card' }); ratesOk = false; }
     }
     if (ok && loginOk && ratesOk) goTo(Math.min(step + 1, LAST));
@@ -518,9 +637,12 @@ export function CustomerForm() {
   const onSubmit = async (v) => {
     setSaving(true);
     try {
-      const { pickups: pk, contacts: ct, banks: bk, create_login: wantLogin, login_password: loginPassword, custom_rates: cr, ...rest } = v;
+      const { pickups: pk, contacts: ct, banks: bk, create_login: wantLogin, login_password: loginPassword, custom_rates: cr, legacy_rates: legacyRates, ...rest } = v;
       const plans = rest.shipping_plans || [];
-      const customer = rest.rate_card === 'Custom' ? { ...rest, custom_rates: Object.fromEntries(Object.entries(cr || {}).filter(([pl]) => plans.includes(pl))) } : rest;
+      // Slab cards for the plans this customer uses; without any, older region-wise prices stay as they were.
+      let rates = Object.fromEntries(Object.entries(cr || {}).filter(([pl, card]) => plans.includes(pl) && slabFilled(card) > 0));
+      if (!Object.keys(rates).length && legacyRates) { try { rates = JSON.parse(legacyRates); } catch { rates = {}; } }
+      const customer = rest.rate_card === 'Custom' ? { ...rest, custom_rates: rates } : rest;
       // One email signs in one user. Check it before anything is saved, so a taken email
       // never leaves a customer account behind without its login.
       if (wantLogin && !isEdit) {
@@ -786,7 +908,7 @@ export function CustomerForm() {
                   {RATE_CARD_ORDER.map((r) => (
                     <label key={r} className={clsx('flex cursor-pointer gap-2 rounded-xl border p-3 text-sm transition', rateCard === r ? 'border-primary-hover bg-primary-light ring-1 ring-primary-hover' : 'border-line hover:bg-surface', errors.rate_card && 'border-danger')}>
                       <input type="radio" value={r} className="mt-0.5 h-4 w-4 shrink-0 accent-primary-hover" {...register('rate_card')} />
-                      <span><span className="block font-semibold">{r === 'Custom' ? 'Custom (region-wise)' : r}</span><span className="text-xs text-ink-muted">{RATE_CARD_INFO[r]}</span></span>
+                      <span><span className="block font-semibold">{r === 'Custom' ? 'Custom (weight slabs)' : r}</span><span className="text-xs text-ink-muted">{RATE_CARD_INFO[r]}</span></span>
                     </label>
                   ))}
                 </div>
@@ -796,15 +918,22 @@ export function CustomerForm() {
               {rateCard === 'Custom' && (
                 <div className="mt-4 overflow-hidden rounded-xl border border-primary/60">
                   <p className="border-b border-primary/40 bg-primary-light px-4 py-2 text-xs font-semibold text-primary-dark">
-                    Custom plan: this customer&apos;s price for the first 0.5 kg delivered to each region (PKR), for each shipping plan they use. Leave a box empty to use the standard price there.
+                    Custom rate card (PKR): the delivery price by parcel weight, for each shipping plan this customer uses. It starts with the
+                    company&apos;s standard slab prices; change any price for this customer. It applies to every domestic service; international
+                    parcels use the standard card.
                   </p>
+                  {getValues('legacy_rates') && (
+                    <p className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+                      This customer still has older region-wise prices. They keep working until you fill this table and save.
+                    </p>
+                  )}
                   {!chosenPlans.length ? (
-                    <p className="px-4 py-6 text-center text-sm text-ink-muted">Choose the shipping plans above first. Each one gets its own price table here.</p>
+                    <p className="px-4 py-6 text-center text-sm text-ink-muted">Choose the shipping plans above first. Each one gets its own rate card here.</p>
                   ) : (
                     <>
                       <div role="tablist" className="flex flex-wrap gap-1 border-b border-line bg-white px-3 pt-2">
                         {chosenPlans.map((pl) => {
-                          const filled = Object.values(customRates[pl.value] || {}).reduce((n, r) => n + Object.values(r || {}).filter(hasValue).length, 0);
+                          const filled = slabFilled(customRates[pl.value]);
                           return (
                             <button key={pl.value} type="button" role="tab" aria-selected={activePlan === pl.value} onClick={() => setRatePlan(pl.value)}
                               className={clsx('-mb-px rounded-t-lg border-b-[3px] px-3 py-2 text-sm font-semibold', activePlan === pl.value ? 'border-primary-hover bg-primary-light/70 text-ink' : 'border-transparent text-slate-500 hover:text-ink')}
@@ -814,35 +943,131 @@ export function CustomerForm() {
                           );
                         })}
                       </div>
-                      <div className="scroll-thin overflow-x-auto">
-                        <table className="w-full min-w-[560px] text-sm">
-                          <thead className="text-xs text-ink-muted"><tr><th className="px-4 py-2 text-start font-semibold">Delivery to</th>{SERVICE_COLS.map(([, l]) => <th key={l} className="px-3 py-2 text-start font-semibold">{l}</th>)}</tr></thead>
-                          <tbody>
-                            {REGIONS.map((region) => {
-                              const abroad = region === 'UAE';
-                              const heavy = SHIPPING_PLANS.find((x) => x.value === activePlan)?.heavy;
-                              return (
-                                <tr key={region} className="border-t border-line/70">
-                                  <td className="px-4 py-2 font-medium">{region}</td>
-                                  {SERVICE_COLS.map(([k]) => {
-                                    // Cross-border lanes are International only; truck and cargo plans move by road (Economy).
-                                    const usable = abroad ? k === 'international' : k !== 'international' && (!heavy || k === 'economy');
-                                    const name = `custom_rates.${activePlan}.${region}.${k}`;
-                                    const e = errors.custom_rates?.[activePlan]?.[region]?.[k];
-                                    return (
-                                      <td key={k} className="px-3 py-1.5">
-                                        {usable ? (
-                                          <input key={name} type="number" min={0} inputMode="decimal" placeholder={standardPrice(region, k) ? `Std ${standardPrice(region, k)}` : 'Standard'} aria-label={`${activePlan} ${region} ${k} price`} aria-invalid={!!e} className={clsx('input !h-9 tabular', e && 'input-error')} {...register(name)} />
-                                        ) : <span className="block px-2 text-xs text-slate-300">n/a</span>}
-                                      </td>
-                                    );
-                                  })}
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                      {activeCard && (
+                        <div className="scroll-thin overflow-x-auto bg-white">
+                          <table className="w-full text-sm" style={{ minWidth: 620 + destColumns.length * 150 }}>
+                            <thead className="text-xs text-ink-muted">
+                              <tr>
+                                <th className="px-4 py-2 text-start font-semibold">{flat ? 'Full Truck Load' : 'Weight up to (kg)'}</th>
+                                {SLAB_ZONES.map(([k, , l]) => <th key={k} className="px-3 py-2 text-start font-semibold">{l}</th>)}
+                                {destColumns.map((c, ci) => (
+                                  <th key={`${c.scope}:${c.value}`} className="bg-amber-50/70 px-3 py-2 text-start font-semibold">
+                                    <span className="flex items-center gap-1.5">
+                                      <span className="truncate text-ink">{c.value}</span>
+                                      <span className="rounded bg-white px-1 text-[10px] font-medium text-ink-muted ring-1 ring-line">{c.scope === 'city' ? 'City' : 'Province'}</span>
+                                      <button type="button" className="ms-auto rounded p-0.5 text-danger hover:bg-red-50" aria-label={`Remove ${c.value} prices`} onClick={() => removeDestination(ci)}><X size={13} /></button>
+                                    </span>
+                                  </th>
+                                ))}
+                                <th className="w-10" aria-label="Remove" />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {activeCard.slabs.map((row, i) => {
+                                const base = `custom_rates.${activePlan}.slabs.${i}`;
+                                const e = errors.custom_rates?.[activePlan]?.slabs?.[i] || {};
+                                const w = Number(row.upTo) || 0;
+                                return (
+                                  <tr key={`${activePlan}-${i}`} className="border-t border-line/70">
+                                    <td className="px-4 py-1.5">
+                                      {flat ? (
+                                        <span className="block">
+                                          <span className="block text-sm font-semibold text-ink">Price per truck</span>
+                                          <span className="block text-xs text-ink-muted">Any weight</span>
+                                        </span>
+                                      ) : (
+                                        <input type="number" min={0.1} step={0.5} inputMode="decimal" aria-label={`Weight row ${i + 1} (kg)`} aria-invalid={!!e.upTo} className={clsx('input !h-9 w-28 tabular font-semibold', e.upTo && 'input-error')} {...register(`${base}.upTo`)} />
+                                      )}
+                                    </td>
+                                    {SLAB_ZONES.map(([k, zoneId]) => {
+                                      const std = !flat && w > 0 ? standardSlab(zoneId, w) : 0;
+                                      return (
+                                        <td key={k} className="px-3 py-1.5">
+                                          <input type="number" min={0} inputMode="decimal" placeholder={flat ? 'Truck price' : std ? `Std ${std}` : 'Standard'} aria-label={flat ? `Truck price ${k}` : `${w} kg ${k} price`} aria-invalid={!!e[k]} className={clsx('input !h-9 tabular', e[k] && 'input-error')} {...register(`${base}.${k}`)} />
+                                        </td>
+                                      );
+                                    })}
+                                    {destColumns.map((c, ci) => {
+                                      const fb = fallbackFor(c, row);
+                                      const ce = e.cols?.[ci];
+                                      return (
+                                        <td key={`${c.scope}:${c.value}`} className="bg-amber-50/40 px-3 py-1.5">
+                                          <input type="number" min={0} inputMode="decimal" placeholder={hasValue(fb) ? `= ${fb}` : 'Standard'} aria-label={`${w} kg ${c.value} price`} aria-invalid={!!ce} className={clsx('input !h-9 tabular', ce && 'input-error')} {...register(`${base}.cols.${ci}`)} />
+                                        </td>
+                                      );
+                                    })}
+                                    <td className="pe-2 text-center">
+                                      {!flat && i === activeCard.slabs.length - 1 && activeCard.slabs.length > 1 && (
+                                        <button type="button" className="btn-ghost btn-sm !p-1.5 text-danger" aria-label={`Remove the ${w} kg row`} onClick={() => setValue(`custom_rates.${activePlan}.slabs`, activeCard.slabs.slice(0, -1), { shouldDirty: true })}><X size={15} /></button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                              {!flat && <tr className="border-t-2 border-primary/40 bg-primary-light/40">
+                                <td className="px-4 py-2">
+                                  <span className="block text-xs font-semibold text-ink">Additional weight</span>
+                                  <span className="mt-1 flex items-center gap-1.5 text-xs text-ink-muted">
+                                    each
+                                    <input type="number" min={0.1} step={0.5} inputMode="decimal" aria-label="Additional weight step (kg)" aria-invalid={!!errors.custom_rates?.[activePlan]?.extra?.step} className={clsx('input !h-8 w-16 !px-2 tabular', errors.custom_rates?.[activePlan]?.extra?.step && 'input-error')} {...register(`custom_rates.${activePlan}.extra.step`)} />
+                                    kg after {lastSlab} kg
+                                  </span>
+                                </td>
+                                {SLAB_ZONES.map(([k]) => {
+                                  const e = errors.custom_rates?.[activePlan]?.extra?.[k];
+                                  return (
+                                    <td key={k} className="px-3 py-1.5">
+                                      <input type="number" min={0} inputMode="decimal" placeholder="Standard" aria-label={`Additional weight ${k} price`} aria-invalid={!!e} className={clsx('input !h-9 tabular', e && 'input-error')} {...register(`custom_rates.${activePlan}.extra.${k}`)} />
+                                    </td>
+                                  );
+                                })}
+                                {destColumns.map((c, ci) => {
+                                  const fb = fallbackFor(c, activeCard.extra);
+                                  const ce = errors.custom_rates?.[activePlan]?.extra?.cols?.[ci];
+                                  return (
+                                    <td key={`${c.scope}:${c.value}`} className="px-3 py-1.5">
+                                      <input type="number" min={0} inputMode="decimal" placeholder={hasValue(fb) ? `= ${fb}` : 'Standard'} aria-label={`Additional weight ${c.value} price`} aria-invalid={!!ce} className={clsx('input !h-9 tabular', ce && 'input-error')} {...register(`custom_rates.${activePlan}.extra.cols.${ci}`)} />
+                                    </td>
+                                  );
+                                })}
+                                <td />
+                              </tr>}
+                            </tbody>
+                          </table>
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2">
+                            {flat ? <span className="text-xs text-ink-muted">One price per truck for each destination; the parcel weight does not change it.</span> : <button
+                              type="button"
+                              className="btn-outline btn-sm"
+                              disabled={activeCard.slabs.length >= MAX_SLABS}
+                              onClick={() => updateCard((card) => ({ ...card, slabs: [...card.slabs, { upTo: String(lastSlab + 0.5), city: '', province: '', other: '', cols: (card.columns || []).map(() => '') }] }))}
+                            >
+                              <Plus size={14} aria-hidden /> Add weight row
+                            </button>}
+                            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                              <span className="whitespace-nowrap">Different price for</span>
+                              <select
+                                className="input !h-9 !w-auto !py-1 text-sm"
+                                value=""
+                                disabled={destColumns.length >= MAX_DEST_COLUMNS}
+                                onChange={(ev) => addDestination(ev.target.value)}
+                                aria-label="Add a province or city with its own prices"
+                              >
+                                <option value="">+ Add province / city…</option>
+                                <optgroup label="Province">
+                                  {[...new Set(domestic.map((c) => c.region))].map((r) => <option key={r} value={`region:${r}`} disabled={destTaken('region', r)}>{r}</option>)}
+                                </optgroup>
+                                <optgroup label="City">
+                                  {domestic.map((c) => <option key={c.name} value={`city:${c.name}`} disabled={destTaken('city', c.name)}>{c.name}</option>)}
+                                </optgroup>
+                              </select>
+                            </label>
+                            <p className="w-full text-xs text-ink-muted">
+                              A city column wins over its province column, which wins over the three zone columns; an empty box uses the price shown in it.
+                              Fuel surcharge, packing charges, COD fee, remote area and sales tax are added on top (see the live price check).
+                            </p>
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
                   <FieldError message={errors.custom_rates?.message || errors.custom_rates?.root?.message} />
@@ -909,8 +1134,8 @@ export function CustomerForm() {
                   </div>
                   <div className="rounded-xl bg-white p-4 text-sm shadow-card ring-1 ring-line">
                     {[
-                      [`Base freight${live.customRate ? ' (custom price)' : ''}`, live.base],
-                      ['Extra weight', live.weight],
+                      [live.flatRate ? `Truck price (custom${live.slabColumn ? ` · ${live.slabColumn}` : ''})` : `Base freight${live.slabUpTo ? ` (custom${live.slabColumn ? ` · ${live.slabColumn}` : ''}, up to ${live.slabUpTo} kg)` : live.customRate ? ' (custom price)' : ''}`, live.base],
+                      [live.slabUpTo ? 'Additional weight' : 'Extra weight', live.weight],
                       [`Fuel surcharge (${live.fuelPct}%)`, live.fuel],
                       ['Remote area', live.remote],
                       ['COD fee', live.codFee],

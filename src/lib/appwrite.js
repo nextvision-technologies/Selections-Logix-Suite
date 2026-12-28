@@ -92,6 +92,8 @@ export async function getRow(tableId, rowId) {
 /** Calls functions/api with { action, ...payload }. Throws with a readable message. */
 /** Runs one action on the api function. Tracked, so the app shows it is working. */
 export const callApi = (action, payload = {}) => trackBusy(runApi(action, payload));
+/** Same call without the top busy bar (e.g. the chatbot, which shows its own typing dots). */
+export const callApiQuiet = (action, payload = {}) => runApi(action, payload);
 
 async function runApi(action, payload) {
   let exec;

@@ -144,7 +144,7 @@ export function ShipmentDetail() {
                   {s.receiver.cnic && <><br />ID {maskNationalId(s.receiver.cnic)}</>}
                 </span>
               </KV>
-              <KV label="Merchant">{isMerchant ? merchant?.name : <Link className="link" to={`/customers/${s.merchantId}`}>{merchant?.name}</Link>}</KV>
+              <KV label="Merchant">{!s.merchantId ? 'Retail (walk-in)' : isMerchant ? merchant?.name : <Link className="link" to={`/customers/${s.merchantId}`}>{merchant?.name}</Link>}</KV>
               <KV label="Courier">{s.courier}</KV>
               <KV label="Service">{serviceLabel(s.service)}</KV>
               <KV label="Zone">{s.zone}</KV>

@@ -77,13 +77,13 @@ export const paymentTermsFor = (c) => {
 // Cargo go by road, Economy) and the weight limits; payment comes from the payment types above.
 export const SHIPPING_PLANS = [
   { value: 'cod', label: 'COD', hint: 'Cash-on-delivery parcels for online sellers.' },
-  { value: 'ftl', label: 'Full Truck Load', hint: 'A whole truck booked for one load, sent by road (Economy).', service: 'economy', heavy: true },
-  { value: 'corporate', label: 'Corporate', hint: 'Business account with contracted rates.' },
+  { value: 'ftl', label: 'Full Truck Load', hint: 'A whole truck booked for one load, sent by road (Economy).', service: 'economy', heavy: true, flatRate: true },
   { value: 'cargo', label: 'Cargo', hint: 'Heavy or bulk goods sent Economy (ground).', service: 'economy', heavy: true },
 ];
 // Customers saved before the rename carry 'shipment'; it now means Full Truck Load.
+// The Corporate plan was removed; older accounts that had it simply drop it.
 export const normalizePlan = (v) => (v === 'shipment' ? 'ftl' : v);
-export const normalizePlans = (list) => [...new Set((list || []).map(normalizePlan))];
+export const normalizePlans = (list) => [...new Set((list || []).map(normalizePlan))].filter((v) => v !== 'corporate');
 export const shippingPlan = (v) => SHIPPING_PLANS.find((p) => p.value === normalizePlan(v));
 export const shippingPlanLabel = (v) => shippingPlan(v)?.label || v;
 
@@ -179,6 +179,67 @@ export function customRatesFor(rates, plan) {
   return rates[plan] || rates[keys.find((k) => plans.includes(k))] || null;
 }
 
+// Custom weight-slab card (the paper rate card): price by weight for each delivery zone.
+//   { slabs: [{ upTo: 0.5, city: 100, province: 150, other: 200 }, ...], extra: { step: 0.5, city: 50, province: 70, other: 90 } }
+// city = within the same city (zone A), province = same province (B), other = another province (C).
+export const SLAB_ZONES = [
+  ['city', 'A', 'Within city'],
+  ['province', 'B', 'Same province'],
+  ['other', 'C', 'Other province'],
+];
+export const DEFAULT_SLAB_WEIGHTS = [0.5, 1, 1.5, 2];
+/** The company's standard weight-slab card (PKR). A new custom card starts with these prices. */
+export const DEFAULT_SLAB_CARD = {
+  slabs: [
+    { upTo: 0.5, city: 100, province: 150, other: 200 },
+    { upTo: 1, city: 150, province: 200, other: 250 },
+    { upTo: 1.5, city: 250, province: 300, other: 350 },
+    { upTo: 2, city: 350, province: 400, other: 450 },
+  ],
+  extra: { step: 0.5, city: 50, province: 70, other: 90 },
+};
+export const isSlabCard = (r) => Boolean(r && typeof r === 'object' && Array.isArray(r.slabs));
+// A flat card (Full Truck Load) has one price per lane whatever the weight: a single row up to this weight.
+export const FLAT_UP_TO = 100000;
+export const isFlatPlan = (plan) => Boolean(SHIPPING_PLANS.find((p) => p.value === plan)?.flatRate);
+
+/**
+ * Freight from a slab card for one lane and weight, or null when the card has no price for it.
+ * A card may also have destination columns ({ scope: 'region' | 'city', value }) whose prices sit in each
+ * row's `cols` (same order). The destination city's column wins, then its province's column, then the zone
+ * column (within city / same province / other province), box by box: an empty box uses the next one in that order.
+ * Returns { base, extra, upTo, column }: base = the slab price, extra = weight above the heaviest slab.
+ */
+export function slabPrice(rates, zoneId, weight, destCity) {
+  if (!isSlabCard(rates)) return null;
+  const zoneKey = SLAB_ZONES.find(([, z]) => z === zoneId)?.[0];
+  if (!zoneKey) return null;
+  const dest = CITY_MAP[destCity];
+  const columns = Array.isArray(rates.columns) ? rates.columns : [];
+  const cityAt = dest ? columns.findIndex((c) => c?.scope === 'city' && c.value === dest.name) : -1;
+  const regionAt = dest ? columns.findIndex((c) => c?.scope === 'region' && c.value === dest.region) : -1;
+  // Each box: its city column, else its province column, else the zone column (an empty box falls through).
+  const pick = (r) => {
+    const c = cityAt >= 0 ? num(r?.cols?.[cityAt]) : null;
+    if (c != null) return [c, columns[cityAt].value];
+    const g = regionAt >= 0 ? num(r?.cols?.[regionAt]) : null;
+    if (g != null) return [g, columns[regionAt].value];
+    const z = num(r?.[zoneKey]);
+    return z != null ? [z, null] : null;
+  };
+  const slabs = rates.slabs.filter((s) => pick(s) && Number(s.upTo) > 0).sort((x, y) => x.upTo - y.upTo);
+  if (!slabs.length) return null;
+  const fit = slabs.find((s) => weight <= Number(s.upTo) + 1e-9);
+  if (fit) { const [base, column] = pick(fit); return { base, extra: 0, upTo: Number(fit.upTo), column }; }
+  const last = slabs[slabs.length - 1];
+  const per = pick(rates.extra);
+  if (!per) return null;
+  const step = Number(rates.extra?.step) > 0 ? Number(rates.extra.step) : 0.5;
+  const steps = Math.ceil((weight - Number(last.upTo)) / step - 1e-9);
+  const [base, column] = pick(last);
+  return { base, extra: steps * per[0], upTo: Number(last.upTo), column };
+}
+
 export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
   const {
     originCity, destCity, service = 'next-day', weight = 0.5, length, width, height,
@@ -204,9 +265,12 @@ export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
   const taxPct = num(override?.taxPct) ?? pick('taxPct') ?? (Number(card.taxPct) || 0);
   // A customer on a custom plan has their own first-0.5 kg price per destination region and service.
   // It is the agreed price, so the discount and markup do not apply to it; blank falls back to the card.
-  const customRate = num(customRatesFor(override?.customRates, input.plan)?.[CITY_MAP[destCity]?.region]?.[ZONE_KEY[effectiveService]]);
-  const base = customRate ?? baseRate * discount * markup;
-  const weightCharge = slabCharge(chargeable, card.slabs) * discount * markup;
+  const planRates = customRatesFor(override?.customRates, input.plan);
+  // Weight-slab card: one price per weight and zone (any domestic service). Cross-border uses the card.
+  const slab = zoneId === 'X' ? null : slabPrice(planRates, zoneId, chargeable, destCity);
+  const customRate = slab ? null : num(isSlabCard(planRates) ? null : planRates?.[CITY_MAP[destCity]?.region]?.[ZONE_KEY[effectiveService]]);
+  const base = slab ? slab.base : customRate ?? baseRate * discount * markup;
+  const weightCharge = slab ? slab.extra : slabCharge(chargeable, card.slabs) * discount * markup;
   const fuel = ((base + weightCharge) * fuelPct) / 100;
   const remote = pick('remoteCharge') ?? (CITY_MAP[destCity]?.remote ? Number(card.remoteCharge) || 0 : 0);
 
@@ -239,7 +303,10 @@ export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
     fuelPct,
     taxPct,
     areaRule: rule ? { scope: rule.scope, value: rule.value } : null,
-    customRate: customRate != null,
+    customRate: customRate != null || Boolean(slab),
+    slabUpTo: slab ? slab.upTo : null,
+    slabColumn: slab ? slab.column : null,
+    flatRate: Boolean(slab && slab.upTo >= FLAT_UP_TO),
     chargeableWeight: Math.round(chargeable * 100) / 100,
     effectiveService,
     rawTotal: total,

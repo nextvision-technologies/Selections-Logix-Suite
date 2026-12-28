@@ -34,6 +34,19 @@ Accounts, roles, branches, customer accounts, riders and staff are stored in App
 
 **How access control works.** The browser only reads. Every write in `src/lib/api.js` calls the `api` function (`functions/api`), which checks the caller's profile and makes the change with the server key, under the same rules row-level security enforced before: Super Admin everything, Branch Manager their own branch, Accountant read-only on accounts, Merchant their own account. Reads are limited by row permissions: each row lists who may see it (the `superadmin` / `accountant` user labels, the branch team's `manager` role, or the merchant's own user id), and Appwrite only returns rows the signed-in user is on. Documents live in the private `customer-docs` bucket (10 MB per file) with the same per-file permissions; viewing or downloading uses a 2-minute file token issued by the function.
 
+## Chatbot (NCL Assistant)
+
+A chat button sits on every website page and inside the app. It replies in Roman Urdu or English
+(whichever the user writes), always politely, and shows parcels as cards with their status.
+
+- Anyone can track a parcel by number (e.g. "SLX100001 kahan hai?") and ask about services, cities, COD and accounts.
+- A signed-in user can ask about their own parcels ("mujhe aaj ki parcels ki detail chahiye", "kal ki parcels"),
+  scoped like the Shipments screen (merchant: own parcels, branch staff: their branch, rider: their runs).
+- Server code: `functions/api/src/chat.js` (action `chat`). UI: `src/components/ChatBot.jsx`.
+- AI answers use Claude (`claude-opus-5-5`). Add the secret variable `ANTHROPIC_API_KEY` to the `api` function in the
+  Appwrite console (Functions > api > Settings > Environment variables) and redeploy. Never commit the key.
+  Without the key, a built-in rule-based helper still answers tracking, "my parcels" and common questions.
+
 ## Roles
 
 | Role | Created from | Form captures | Sees |

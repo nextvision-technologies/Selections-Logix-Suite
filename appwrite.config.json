@@ -154,7 +154,7 @@
         { "key": "status", "type": "string", "format": "enum", "elements": ["Active", "Inactive", "Suspended"], "required": false, "array": false, "default": "Active" },
         { "key": "kyc_status", "type": "string", "format": "enum", "elements": ["Pending", "Verified", "Rejected"], "required": false, "array": false, "default": "Pending" },
         { "key": "notes", "type": "varchar", "size": 1000, "required": false, "array": false },
-        { "key": "custom_rates", "type": "varchar", "size": 4000, "required": false, "array": false },
+        { "key": "custom_rates", "type": "varchar", "size": 16000, "required": false, "array": false },
         { "key": "fuel_pct", "type": "double", "required": false, "array": false, "min": 0, "max": 100 },
         { "key": "sales_tax_pct", "type": "double", "required": false, "array": false, "min": 0, "max": 100 },
         { "key": "wht_pct", "type": "double", "required": false, "array": false, "min": 0, "max": 100 },

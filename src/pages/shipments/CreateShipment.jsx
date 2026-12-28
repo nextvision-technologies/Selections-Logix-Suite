@@ -4,13 +4,11 @@
 // booking is kept as a draft in localStorage.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { findReceiver, findReceiverByCnic, listReceivers, saveReceiver } from '../../lib/api.js';
+import { RETAIL_BOOK, findReceiver, findReceiverByCnic, listReceivers, senderBook } from '../../lib/api.js';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import {
-  AlertTriangle, Banknote, Loader2, CheckCircle2, ChevronLeft, ChevronRight, Copy, CreditCard, Info, Pencil, Plus, Printer, Smartphone, Trash2, UserCheck, UserPlus, Wallet,
-} from 'lucide-react';
+import { AlertTriangle, Banknote, Building2, CheckCircle2, ChevronLeft, ChevronRight, Copy, CreditCard, Info, Loader2, Pencil, Plus, Printer, Smartphone, Store, Trash2, UserCheck, UserPlus, Wallet } from 'lucide-react';
 import clsx from 'clsx';
 import { Card, PageHeader, Stepper } from '../../components/ui/index.jsx';
 import { FieldError } from '../../components/forms/EntityForm.jsx';
@@ -20,7 +18,7 @@ import { toast } from '../../store/uiStore.js';
 import { CITY_MAP, CITY_NAMES, ZONES } from '../../data/geo.js';
 import { COURIER_NAMES } from '../../data/config.js';
 import {
-  ONLINE_CHANNELS, PACKAGING, PAYMENT_METHODS, PAYMENT_TYPES, PRODUCT_TYPES, SERVICES, UNITS,
+  ONLINE_CHANNELS, PACKAGING, PAYMENT_METHODS, PRODUCT_TYPES, SERVICES, UNITS,
   PAYMENT_TERMS, SHIPPING_PLANS, paymentMethodLabel, paymentTerm, paymentTermLabel, shippingPlan, paymentTypeLabel, productTypeLabel, quote, serviceLabel, volumetricWeight,
 } from '../../utils/pricing.js';
 import { cleanPhoneInput, isPhone, phoneInputProps, zPhone, zPhoneOptional } from '../../utils/validation.js';
@@ -31,7 +29,9 @@ const phone = zPhone('Phone');
 const num = (msg = 'Required') => z.coerce.number({ invalid_type_error: msg });
 
 const schema = z.object({
-  merchantId: z.string().min(1, 'Choose a merchant'),
+  // Retail: a walk-in sender, no account. Corporate: booked for a customer account.
+  bookingType: z.enum(['retail', 'corporate']),
+  merchantId: z.string(),
   plan: z.string(),
   payTerm: z.string(),
   sender: z.object({
@@ -76,20 +76,21 @@ const schema = z.object({
 });
 
 const STEPS = [
-  { title: 'Sender', desc: 'Who is sending the parcel.', fields: ['merchantId', 'plan', 'payTerm', 'sender.name', 'sender.phone', 'sender.address', 'sender.city'] },
-  { title: 'Receiver', desc: 'Who will receive it. Enter the phone first to reuse details of a previous receiver.', fields: ['receiver.phone', 'receiver.altPhone', 'receiver.name', 'receiver.cnic', 'receiver.address', 'receiver.landmark', 'receiver.city', 'receiver.zone'] },
-  { title: 'Products', desc: 'What is inside. Add every product so the declared value is correct.', fields: ['productType', 'items'] },
-  { title: 'Package', desc: 'Pieces, weight and size decide the chargeable weight.', fields: ['pieces', 'weight', 'length', 'width', 'height', 'packaging'] },
-  { title: 'Service', desc: 'Delivery speed and who pays.', fields: ['service', 'paymentType', 'cod', 'insurance', 'courier', 'notes'] },
-  { title: 'Payment', desc: 'How the delivery charges are paid.', fields: ['payment.method', 'payment.channel', 'payment.reference', 'payment.received'] },
-  { title: 'Review', desc: 'Check everything before confirming. Use Edit to go back to a step.', fields: [] },
+  { title: 'Sender', desc: 'Who sends it.', fields: ['bookingType', 'merchantId', 'plan', 'payTerm', 'sender.phone', 'sender.name', 'sender.city', 'sender.address'] },
+  { title: 'Receiver', desc: 'Phone first: saved receivers fill in.', fields: ['receiver.phone', 'receiver.altPhone', 'receiver.name', 'receiver.cnic', 'receiver.address', 'receiver.landmark', 'receiver.city', 'receiver.zone'] },
+  { title: 'Products', desc: 'What is inside and its value.', fields: ['productType', 'items'] },
+  { title: 'Package', desc: 'Pieces, weight and size.', fields: ['pieces', 'weight', 'length', 'width', 'height', 'packaging'] },
+  { title: 'Service', desc: 'Speed and who pays.', fields: ['service', 'paymentType', 'cod', 'insurance', 'courier', 'notes'] },
+  { title: 'Payment', desc: 'How the charges are paid.', fields: ['payment.method', 'payment.channel', 'payment.reference', 'payment.received'] },
+  { title: 'Review', desc: 'Check, then confirm.', fields: [] },
 ];
 const LAST = STEPS.length - 1;
 const DUPLICATE_WINDOW = 30 * 60000;
 const DIMS_ABOVE_KG = 1; // parcels heavier than this need length, width and height
 
 const blankItem = () => ({ name: '', sku: '', qty: 1, unit: 'Pcs', value: 0, hsCode: '' });
-const blank = (merchantId = '') => ({
+const blank = (merchantId = '', bookingType = 'retail') => ({
+  bookingType,
   merchantId,
   plan: '',
   payTerm: '',
@@ -137,6 +138,8 @@ const sameName = (a = '', b = '') => a.trim().replace(/\s+/g, ' ').toLowerCase()
 function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, renameOk }) {
   const out = [];
   const add = (step, path, message) => out.push({ step, path, message });
+  if (v.bookingType !== 'retail' && !v.merchantId) add(0, 'merchantId', 'Choose the corporate customer account');
+  if (v.bookingType === 'retail' && v.paymentType !== 'prepaid') add(4, 'paymentType', 'Retail bookings are paid at the counter');
   if (v.receiver.cnic && !CNIC_PATTERN.test(v.receiver.cnic)) add(1, 'receiver.cnic', 'Enter a Pakistani CNIC as 35202-1234567-1 (13 digits)');
   if (v.receiver.zone && !(ZONES[v.receiver.city] || []).some((z) => z.value === v.receiver.zone)) add(1, 'receiver.zone', 'Choose a zone in this city');
   if (v.receiver.altPhone && phoneKey(v.receiver.altPhone) === phoneKey(v.receiver.phone)) add(1, 'receiver.altPhone', 'Second number must be different from the first');
@@ -190,25 +193,65 @@ function Field({ label, name, register, errors, required, children, type = 'text
     <div className={className}>
       <label htmlFor={name} className="label">{label}{required && <span className="text-danger"> *</span>}</label>
       {children || <input id={name} type={type} step={step} placeholder={placeholder} aria-invalid={!!err} className={clsx('input', err && 'input-error')} {...reg} onChange={onChange} {...rest} />}
-      {hint && !err && <p className="mt-1 text-xs text-ink-muted">{hint}</p>}
+      {hint && !err && <p className="field-hint mt-1 text-xs text-ink-muted">{hint}</p>}
       <FieldError message={err?.message} />
     </div>
   );
 }
 
-function SenderForm({ register, errors }) {
+/** Saved people that match the typed phone; clicking one fills the form. */
+function ContactSuggestions({ rows, digits, typed, label, onPick }) {
+  if (!rows.length) return null;
+  return (
+    <div className="animate-fade-up overflow-hidden rounded-2xl border-2 border-primary/70 bg-white shadow-[0_8px_30px_-12px_rgba(234,179,8,.55)]">
+      <p className="flex items-center justify-between gap-2 bg-primary-light px-4 py-2 text-xs font-semibold text-primary-dark">
+        <span className="flex items-center gap-1.5"><UserCheck size={14} aria-hidden /> {rows.length} saved {label}{rows.length === 1 ? '' : 's'} match "{typed}"</span>
+        <span className="hidden font-medium sm:inline">Click one to fill in all details</span>
+      </p>
+      <ul className="divide-y divide-line/70">
+        {rows.map((r) => (
+          <li key={r.id}>
+            <button type="button" className="group flex w-full items-start gap-3 px-4 py-3 text-start transition-colors hover:bg-primary-light/50 focus-visible:bg-primary-light/50" onClick={() => onPick(r)}>
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary to-amber-500 text-sm font-bold text-ink shadow-sm">{initials(r.name)}</span>
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <span className="text-[15px] font-semibold text-ink">{r.name}</span>
+                  <span className="font-mono text-sm tabular-nums text-ink"><HighlightPhone phone={r.phone} digits={digits} /></span>
+                  {r.alt_phone && <span className="text-xs text-ink-muted">/ <HighlightPhone phone={r.alt_phone} digits={digits} /></span>}
+                </span>
+                <span className="mt-0.5 block truncate text-xs text-ink-muted">{[r.address, r.landmark && `near ${r.landmark}`].filter(Boolean).join(', ')}</span>
+                <span className="mt-1.5 flex flex-wrap gap-1.5">
+                  {r.city && <span className="chip">{[r.city, r.zone].filter(Boolean).join(' - ')}</span>}
+                  {r.cnic && <span className="chip font-mono">CNIC {maskNationalId(r.cnic)}</span>}
+                  {r.shipments_count > 0 && <span className="chip !bg-emerald-100 !text-emerald-800">{r.shipments_count} shipment{r.shipments_count === 1 ? '' : 's'}</span>}
+                </span>
+              </span>
+              <span className="mt-2 hidden shrink-0 rounded-lg bg-ink px-2.5 py-1 text-xs font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 sm:block">Use</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Sender details, phone first: typing it shows saved senders to reuse. */
+function SenderForm({ register, errors, phoneHint, suggestions, digits, typed, onPick }) {
   const cityErr = errors.sender?.city;
   return (
-    <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
-      <Field label="Name" name="sender.name" register={register} errors={errors} required placeholder="Sender or business name, e.g. Zaryab Fashion" maxLength={80} />
-      <Field label="Phone" name="sender.phone" register={register} errors={errors} required {...phoneInputProps} format={cleanPhoneInput} />
-      <Field label="Address" name="sender.address" register={register} errors={errors} required placeholder="Pickup address: shop / warehouse, street, area" maxLength={250} className="sm:col-span-2" />
-      <Field label="City" name="sender.city" register={register} errors={errors} required>
-        <select id="sender.city" className={clsx('input', cityErr && 'input-error')} {...register('sender.city')}>
-          <option value="">Select...</option>
-          {CITY_NAMES.map((c) => <option key={c}>{c}</option>)}
-        </select>
-      </Field>
+    <div className="space-y-4">
+      <Field label="Phone" name="sender.phone" register={register} errors={errors} required {...phoneInputProps} autoComplete="off" format={cleanPhoneInput} hint={phoneHint} className="sm:max-w-sm" />
+      <ContactSuggestions rows={suggestions} digits={digits} typed={typed} label="sender" onPick={onPick} />
+      <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
+        <Field label="Name" name="sender.name" register={register} errors={errors} required placeholder="Sender or business name, e.g. Zaryab Fashion" maxLength={80} />
+        <Field label="City" name="sender.city" register={register} errors={errors} required>
+          <select id="sender.city" className={clsx('input', cityErr && 'input-error')} {...register('sender.city')}>
+            <option value="">Select...</option>
+            {CITY_NAMES.map((c) => <option key={c}>{c}</option>)}
+          </select>
+        </Field>
+        <Field label="Address" name="sender.address" register={register} errors={errors} required placeholder="Pickup address: shop / warehouse, street, area" maxLength={250} className="sm:col-span-2" />
+      </div>
     </div>
   );
 }
@@ -217,7 +260,7 @@ function SenderForm({ register, errors }) {
 function ChoiceCard({ name, value, register, checked, disabled, title, hint, extra, icon: Icon }) {
   return (
     <label className={clsx(
-      'flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ink',
+      'choice-card flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ink',
       checked ? 'border-primary-hover bg-primary-light' : 'border-line hover:border-gray-400',
       disabled && 'cursor-not-allowed opacity-40 hover:border-line',
     )}
@@ -230,6 +273,20 @@ function ChoiceCard({ name, value, register, checked, disabled, title, hint, ext
       </span>
       {hint && <span className="text-xs text-ink-muted">{hint}</span>}
     </label>
+  );
+}
+
+/** One-page booking: each step becomes a titled card. Step by step: just the step's content. */
+function Section({ n, onePage, children }) {
+  if (!onePage) return children;
+  return (
+    <section id={`booking-sec-${n}`} className="min-w-0 scroll-mt-20 rounded-xl border border-line bg-white p-2.5" title={STEPS[n].desc}>
+      <header className="mb-1.5 flex items-center gap-1.5">
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-ink">{n + 1}</span>
+        <span className="text-[13px] font-semibold text-ink">{STEPS[n].title}</span>
+      </header>
+      {children}
+    </section>
   );
 }
 
@@ -325,18 +382,31 @@ export function CreateShipment() {
   const [cnicClash, setCnicClash] = useState(null); // another saved receiver with this CNIC
   const filledFrom = useRef(null); // id of the saved receiver the fields were filled from
   const [hasAlt, setHasAlt] = useState(false);
+  // One page (all sections side by side, landscape) or the step-by-step wizard. Remembered per browser.
+  const [onePage, setOnePage] = useState(() => { try { return localStorage.getItem('ncl-booking-layout') !== 'steps'; } catch { return true; } });
+  const chooseLayout = (one) => { setOnePage(one); try { localStorage.setItem('ncl-booking-layout', one ? 'page' : 'steps'); } catch { /* private mode */ } };
+  const show = (n) => (onePage ? n < LAST : step === n);
 
   const bookable = useMemo(() => merchants.filter((m) => m.status === 'Active' || m.id === user.merchantId), [merchants, user]);
 
   const {
     register, handleSubmit, watch, setValue, getValues, trigger, setError, control, reset, formState: { errors, isDirty },
-  } = useForm({ resolver: zodResolver(schema), defaultValues: draft ? { ...blank(), ...draft.values } : blank(), mode: 'onChange' });
+  } = useForm({
+    resolver: zodResolver(schema),
+    // Staff start on Retail (walk-in); a merchant always books on their own account.
+    defaultValues: { ...blank('', isMerchant ? 'corporate' : 'retail'), ...(draft?.values || {}), ...(isMerchant ? { bookingType: 'corporate' } : {}) },
+    mode: 'onChange',
+  });
   const { fields, append, insert, remove } = useFieldArray({ control, name: 'items' });
 
   const v = watch();
   // A second number found on a returning receiver also opens the field.
   const showAlt = hasAlt || !!v.receiver?.altPhone;
-  const merchantId = v.merchantId;
+  const retail = v.bookingType === 'retail';
+  const merchantId = retail ? '' : v.merchantId;
+  // Address books: the account's own, or the walk-in (Retail) book. Senders have their own book beside it.
+  const receiverBookId = retail ? RETAIL_BOOK : merchantId;
+  const senderBookId = retail || merchantId ? senderBook(retail ? null : merchantId) : '';
   const merchant = merchants.find((m) => m.id === merchantId);
   const type = PRODUCT_TYPES.find((p) => p.value === v.productType) || {};
   const plans = (merchant?.shippingPlans || []).map(shippingPlan).filter(Boolean);
@@ -372,10 +442,22 @@ export function CreateShipment() {
     applyTerm(m.paymentTypes?.[0]);
   };
   useEffect(() => { if (isMerchant) applyMerchant(user.merchantId); /* eslint-disable-next-line */ }, [isMerchant]);
+  // Retail <-> Corporate: start the sender again, since it came from the account (or was typed by hand).
+  const chooseType = (type) => {
+    if (type === getValues('bookingType')) return;
+    setValue('bookingType', type, { shouldDirty: true });
+    setValue('merchantId', '');
+    setValue('plan', '');
+    setValue('payTerm', '');
+    ['name', 'phone', 'address', 'city'].forEach((k) => setValue(`sender.${k}`, ''));
+    setValue('paymentType', 'prepaid');
+    setValue('payment.method', '');
+  };
   // Back from "Add new customer": select the customer just created once it has loaded.
   const newCustomerId = params.get('customer');
   useEffect(() => {
     if (!newCustomerId || !merchants.some((m) => m.id === newCustomerId)) return;
+    setValue('bookingType', 'corporate');
     applyMerchant(newCustomerId);
     setParams({}, { replace: true });
     toast.success('New customer selected');
@@ -463,6 +545,7 @@ export function CreateShipment() {
   // Cash is only taken at a counter, and COD deduction only exists on COD bookings.
   // The account's payment type narrows the choice: COD deducts, Credit bills the account, Debit pays now.
   const methods = PAYMENT_METHODS.filter((m) => {
+    if (retail) return ['cash', 'online'].includes(m.value);
     if (activeTerm?.method) return m.value === activeTerm.method;
     if (activeTerm?.methods && !activeTerm.methods.includes(m.value)) return false;
     return (m.value !== 'cash' || !isMerchant) && (m.value !== 'cod-deduct' || v.paymentType === 'cod');
@@ -470,7 +553,7 @@ export function CreateShipment() {
   useEffect(() => {
     if (v.payment.method && !methods.some((m) => m.value === v.payment.method)) setValue('payment.method', '');
     // eslint-disable-next-line
-  }, [v.paymentType, isMerchant, v.payTerm]);
+  }, [v.paymentType, isMerchant, v.payTerm, retail]);
 
   // Unfinished bookings survive a refresh or an accidental navigation.
   const valuesKey = JSON.stringify(v);
@@ -481,7 +564,7 @@ export function CreateShipment() {
 
   const startFresh = () => {
     writeDraft(draftKey, null);
-    reset(blank());
+    reset(blank('', isMerchant ? 'corporate' : 'retail'));
     setHasAlt(false);
     setStep(0);
     setRestored(false);
@@ -508,10 +591,10 @@ export function CreateShipment() {
   const receiverPhone = v.receiver?.phone || '';
   const receiverKey = isPhone(receiverPhone) ? phoneKey(receiverPhone) : '';
   useEffect(() => {
-    if (!merchantId || !receiverKey) { setSaved(null); return undefined; }
+    if (!receiverBookId || !receiverKey) { setSaved(null); return undefined; }
     let live = true;
     setLookingUp(true);
-    findReceiver(merchantId, receiverPhone)
+    findReceiver(receiverBookId, receiverPhone)
       .then((rec) => {
         if (!live) return;
         setSaved(rec);
@@ -528,16 +611,49 @@ export function CreateShipment() {
       .finally(() => { if (live) setLookingUp(false); });
     return () => { live = false; };
     // eslint-disable-next-line
-  }, [receiverKey, merchantId]);
+  }, [receiverKey, receiverBookId]);
 
   // Phone suggestions: this customer's saved receivers, loaded once and matched as the digits are typed.
   const [book, setBook] = useState([]);
   useEffect(() => {
-    if (!merchantId) { setBook([]); return undefined; }
+    if (!receiverBookId) { setBook([]); return undefined; }
     let live = true;
-    listReceivers(merchantId).then((rows) => { if (live) setBook(rows); }).catch(() => { if (live) setBook([]); });
+    listReceivers(receiverBookId).then((rows) => { if (live) setBook(rows); }).catch(() => { if (live) setBook([]); });
     return () => { live = false; };
-  }, [merchantId, created]);
+  }, [receiverBookId, created]);
+
+  // Saved senders: the same phone-first search on the sender step.
+  const [senders, setSenders] = useState([]);
+  useEffect(() => {
+    if (!senderBookId) { setSenders([]); return undefined; }
+    let live = true;
+    listReceivers(senderBookId).then((rows) => { if (live) setSenders(rows); }).catch(() => { if (live) setSenders([]); });
+    return () => { live = false; };
+  }, [senderBookId, created]);
+  const senderPhone = v.sender?.phone || '';
+  const senderNeedle = senderPhone.replace(/\D/g, '').replace(/^(0092|92|0)/, '');
+  const senderMatch = senderNeedle.length === 10 ? senders.find((r) => r.phone_key === senderNeedle) : null;
+  const senderFilled = senderMatch && sameName(v.sender?.name || '', senderMatch.name) && (v.sender?.address || '') === senderMatch.address;
+  const senderSuggestions = senderNeedle.length >= 3 && !senderFilled
+    ? senders
+      .filter((r) => (r.phone_key || '').includes(senderNeedle))
+      .sort((a, b) => Number(b.phone_key.startsWith(senderNeedle)) - Number(a.phone_key.startsWith(senderNeedle)))
+      .slice(0, 6)
+    : [];
+  const pickSender = (rec) => {
+    setValue('sender.phone', rec.phone, { shouldValidate: true, shouldDirty: true });
+    setValue('sender.name', rec.name, { shouldValidate: true, shouldDirty: true });
+    setValue('sender.address', rec.address, { shouldValidate: true, shouldDirty: true });
+    setValue('sender.city', rec.city, { shouldValidate: true, shouldDirty: true });
+    toast.success(`Saved sender ${rec.name} filled in`);
+  };
+  // A full number that is already saved fills an empty sender form by itself.
+  useEffect(() => {
+    if (senderMatch && !getValues('sender.name')) pickSender(senderMatch);
+    // eslint-disable-next-line
+  }, [senderMatch?.id]);
+  const senderHint = senderFilled ? `Saved sender: ${senderMatch.name} (${senderMatch.shipments_count || 0} earlier shipment${senderMatch.shipments_count === 1 ? '' : 's'})`
+    : senderNeedle.length === 10 && !senderMatch ? 'New sender: saved when you book' : 'Type the phone first: saved senders appear as you type';
   // 0300 1234567, +92 300 1234567 and 923001234567 all search as "3001234567".
   const needle = receiverPhone.replace(/\D/g, '').replace(/^(0092|92|0)/, '');
   const suggestions = needle.length >= 3 && !(saved && filledFrom.current === saved.id)
@@ -556,12 +672,12 @@ export function CreateShipment() {
   // Same CNIC already saved under a different number: warn, do not block (one person can have two numbers).
   const receiverCnic = v.receiver?.cnic || '';
   useEffect(() => {
-    if (!merchantId || !CNIC_PATTERN.test(receiverCnic)) { setCnicClash(null); return undefined; }
+    if (!receiverBookId || !CNIC_PATTERN.test(receiverCnic)) { setCnicClash(null); return undefined; }
     let live = true;
-    findReceiverByCnic(merchantId, receiverCnic, receiverPhone).then((x) => { if (live) setCnicClash(x); }).catch(() => {});
+    findReceiverByCnic(receiverBookId, receiverCnic, receiverPhone).then((x) => { if (live) setCnicClash(x); }).catch(() => {});
     return () => { live = false; };
     // eslint-disable-next-line
-  }, [receiverCnic, merchantId, receiverKey]);
+  }, [receiverCnic, receiverBookId, receiverKey]);
 
   const nameClash = saved && !renameOk && v.receiver?.name && !sameName(v.receiver.name, saved.name);
 
@@ -586,6 +702,7 @@ export function CreateShipment() {
   const firstStep = useRef(true);
   useEffect(() => {
     if (firstStep.current) { firstStep.current = false; return; }
+    if (onePage) { document.getElementById(`booking-sec-${step}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     const y = (formTop.current?.getBoundingClientRect().top ?? 0) + window.scrollY - 80;
     window.scrollTo({ top: Math.max(y, 0), behavior: 'smooth' });
   }, [step]);
@@ -625,8 +742,7 @@ export function CreateShipment() {
       setBooking(false);
     }
     // Keep the receiver for next time. The shipment is already booked, so a failure here only warns.
-    saveReceiver(data.merchantId, data.receiver)
-      .catch((e) => toast.error(`Shipment booked, but the receiver was not saved: ${e.message}`));
+    // The server saved the sender and the receiver in the address book with the booking.
     writeDraft(draftKey, null);
     setCreated(shipment);
     toast.success(`Shipment ${shipment.awb} booked`);
@@ -634,10 +750,16 @@ export function CreateShipment() {
   const onInvalid = (errs) => {
     const first = STEPS.findIndex((s) => s.fields.some((f) => get(errs, f)));
     if (first >= 0) setStep(first);
+    if (onePage && first >= 0) document.getElementById(`booking-sec-${first}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     toast.error('Some steps have errors. Check the highlighted fields.');
   };
   // Enter moves to the next step; only the Review step books the shipment.
   const onFormSubmit = (e) => {
+    if (onePage) {
+      if (e.nativeEvent?.submitter?.dataset?.book !== 'yes') { e.preventDefault(); return; }
+      handleSubmit(onSubmit, onInvalid)(e);
+      return;
+    }
     if (step < LAST) { e.preventDefault(); next(); return; }
     handleSubmit(onSubmit, onInvalid)(e);
   };
@@ -683,28 +805,95 @@ export function CreateShipment() {
   const change = method === 'cash' && Number(v.payment.received) >= due ? Number(v.payment.received) - due : 0;
   const collectNow = v.paymentType !== 'topay' && ['cash', 'online'].includes(method);
 
+  const layoutActions = (
+          <>
+          {restored && onePage && (
+            <span className="flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-1.5 text-xs">
+              Unfinished booking restored
+              <button type="button" className="font-semibold text-ink underline-offset-2 hover:underline" onClick={startFresh}>Start fresh</button>
+            </span>
+          )}
+          <div className="inline-flex rounded-xl border border-line bg-white p-0.5 text-xs" role="group" aria-label="Form layout">
+            {[[true, 'One page'], [false, 'Step by step']].map(([one, label]) => (
+              <button key={label} type="button" aria-pressed={onePage === one} onClick={() => chooseLayout(one)} className={clsx('rounded-lg px-2.5 py-1 font-semibold transition', onePage === one ? 'bg-primary text-ink shadow-sm' : 'text-ink-muted hover:text-ink')}>{label}</button>
+            ))}
+          </div>
+          </>
+  );
+
   return (
     <div>
-      <PageHeader title="Create Shipment" subtitle="The tracking number is generated when you confirm the booking." />
-      {restored && (
+      {onePage ? (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-lg text-ink">Create Shipment</h1>
+          <div className="flex flex-wrap items-center gap-2">{layoutActions}</div>
+        </div>
+      ) : (
+      <PageHeader
+        title="Create Shipment"
+        subtitle="The tracking number is generated when you confirm the booking."
+        actions={layoutActions}
+      />
+      )}
+
+      {restored && !onePage && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-white px-3 py-2 text-sm">
           <span>Your unfinished booking was restored.</span>
           <button type="button" className="btn-outline btn-sm" onClick={startFresh}>Start fresh</button>
         </div>
       )}
       {/* Full width so all seven steps fit on one line on desktop. */}
-      <div ref={formTop} className="card mb-4 px-4 py-3"><Stepper steps={STEPS.map((s) => s.title)} current={step} onStepClick={setStep} /></div>
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <form onSubmit={onFormSubmit} noValidate className="card min-w-0 lg:col-span-2">
-          <div className="border-b border-line px-5 py-4 sm:px-6">
-            <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Step {step + 1} of {STEPS.length}</p>
-            <h2 className="mt-1 text-lg font-semibold text-ink">{STEPS[step].title}</h2>
-            <p className="mt-0.5 text-sm text-ink-muted">{STEPS[step].desc}</p>
-          </div>
-          <div className="px-5 py-5 sm:px-6">
-            {step === 0 && (
+      <div ref={formTop} className={clsx('card mb-4 px-4 py-3', onePage && 'hidden')}><Stepper steps={STEPS.map((s) => s.title)} current={step} onStepClick={setStep} /></div>
+      <div className={clsx('grid items-start gap-4', !onePage && 'lg:grid-cols-3')}>
+        <form
+          onSubmit={onFormSubmit}
+          noValidate
+          className={clsx(
+            'min-w-0',
+            onePage
+              ? 'space-y-2 text-[12.5px] [&_.btn-sm]:!py-1 [&_.btn-sm]:!text-xs [&_.choice-card]:!gap-0 [&_.choice-card]:!px-2 [&_.choice-card]:!py-1.5 [&_.choice-card]:!text-xs [&_.field-hint]:hidden [&_.gap-3]:!gap-2 [&_.gap-y-5]:!gap-y-1.5 [&_.input]:!h-8 [&_.input]:!rounded-lg [&_.input]:!px-2.5 [&_.input]:!py-0.5 [&_.input]:!text-[12.5px] [&_.label]:!mb-0.5 [&_.label]:!text-[11px] [&_.space-y-4>*+*]:!mt-1.5 [&_.space-y-5>*+*]:!mt-1.5 [&_.text-sm]:!text-[12.5px] [&_textarea.input]:!h-auto'
+              : 'card lg:col-span-2',
+          )}
+        >
+          {!onePage && (
+            <div className="border-b border-line px-5 py-4 sm:px-6">
+              <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Step {step + 1} of {STEPS.length}</p>
+              <h2 className="mt-1 text-lg font-semibold text-ink">{STEPS[step].title}</h2>
+              <p className="mt-0.5 text-sm text-ink-muted">{STEPS[step].desc}</p>
+            </div>
+          )}
+          <div className={onePage ? 'gap-2 md:columns-2 xl:columns-3 2xl:columns-4 [&>section]:mb-2 [&>section]:break-inside-avoid' : 'px-5 py-5 sm:px-6'}>
+            {show(0) && (<Section n={0} onePage={onePage}>
               <div className="space-y-5">
                 {!isMerchant && (
+                  <fieldset>
+                    <legend className="label">Booking type</legend>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        ['retail', 'Retail', 'Walk-in, no account', Store],
+                        ['corporate', 'Corporate', 'Customer account', Building2],
+                      ].map(([value, title, hint, Icon]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          onClick={() => chooseType(value)}
+                          aria-pressed={v.bookingType === value}
+                          className={clsx(
+                            'flex items-center gap-2.5 rounded-xl border px-3 py-2 text-start text-sm transition',
+                            v.bookingType === value ? 'border-primary-hover bg-primary-light ring-1 ring-primary-hover' : 'border-line hover:bg-surface',
+                          )}
+                        >
+                          <span className={clsx('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', v.bookingType === value ? 'bg-primary text-ink' : 'bg-surface text-ink-muted')}><Icon size={18} aria-hidden /></span>
+                          <span>
+                            <span className="flex items-center gap-2 font-semibold">{title}{value === 'retail' && <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-ink-muted ring-1 ring-line">Default</span>}</span>
+                            <span className="block text-xs text-ink-muted">{hint}</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
+                {!isMerchant && !retail && (
                   <div>
                     <Field label="Merchant / customer" name="merchantId" register={register} errors={errors} required>
                       <select id="merchantId" className={clsx('input', errors.merchantId && 'input-error')} value={merchantId} onChange={(e) => (e.target.value === '__new__' ? addCustomer() : applyMerchant(e.target.value))}>
@@ -753,11 +942,11 @@ export function CreateShipment() {
                     </select>
                   </div>
                 )}
-                <SenderForm register={register} errors={errors} />
+                <SenderForm register={register} errors={errors} phoneHint={senderHint} suggestions={senderSuggestions} digits={senderNeedle} typed={senderPhone} onPick={pickSender} />
               </div>
-            )}
+            </Section>)}
 
-            {step === 1 && (
+            {show(1) && (<Section n={1} onePage={onePage}>
               <div className="space-y-5">
                 {merchant?.receivers?.length > 0 && (
                   <div>
@@ -804,40 +993,10 @@ export function CreateShipment() {
                     Receiver has a second phone number
                   </label>
                 </div>
-                {suggestions.length > 0 && (
-                  <div className="animate-fade-up overflow-hidden rounded-2xl border-2 border-primary/70 bg-white shadow-[0_8px_30px_-12px_rgba(234,179,8,.55)]">
-                    <p className="flex items-center justify-between gap-2 bg-primary-light px-4 py-2 text-xs font-semibold text-primary-dark">
-                      <span className="flex items-center gap-1.5"><UserCheck size={14} aria-hidden /> {suggestions.length} saved receiver{suggestions.length === 1 ? '' : 's'} match "{receiverPhone}"</span>
-                      <span className="hidden font-medium sm:inline">Click one to fill in all details</span>
-                    </p>
-                    <ul className="divide-y divide-line/70">
-                      {suggestions.map((r) => (
-                        <li key={r.id}>
-                          <button type="button" className="group flex w-full items-start gap-3 px-4 py-3 text-start transition-colors hover:bg-primary-light/50 focus-visible:bg-primary-light/50" onClick={() => pickSuggestion(r)}>
-                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary to-amber-500 text-sm font-bold text-ink shadow-sm">{initials(r.name)}</span>
-                            <span className="min-w-0 flex-1">
-                              <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                                <span className="text-[15px] font-semibold text-ink">{r.name}</span>
-                                <span className="font-mono text-sm tabular-nums text-ink"><HighlightPhone phone={r.phone} digits={needle} /></span>
-                                {r.alt_phone && <span className="text-xs text-ink-muted">/ <HighlightPhone phone={r.alt_phone} digits={needle} /></span>}
-                              </span>
-                              <span className="mt-0.5 block truncate text-xs text-ink-muted">{[r.address, r.landmark && `near ${r.landmark}`].filter(Boolean).join(', ')}</span>
-                              <span className="mt-1.5 flex flex-wrap gap-1.5">
-                                {r.city && <span className="chip">{[r.city, r.zone].filter(Boolean).join(' - ')}</span>}
-                                {r.cnic && <span className="chip font-mono">CNIC {maskNationalId(r.cnic)}</span>}
-                                {r.shipments_count > 0 && <span className="chip !bg-emerald-100 !text-emerald-800">{r.shipments_count} shipment{r.shipments_count === 1 ? '' : 's'}</span>}
-                              </span>
-                            </span>
-                            <span className="mt-2 hidden shrink-0 rounded-lg bg-ink px-2.5 py-1 text-xs font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 sm:block">Use</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                <ContactSuggestions rows={suggestions} digits={needle} typed={receiverPhone} label="receiver" onPick={pickSuggestion} />
                 {needle.length >= 3 && !suggestions.length && !saved && !lookingUp && (
                   <p className="flex items-center gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
-                    <UserPlus size={16} aria-hidden /> <b>New contact.</b> No saved receiver has this number. Fill in the details below; they are saved when you book.
+                    <UserPlus size={16} aria-hidden /> <span><b>New receiver.</b> Saved when you book.</span>
                   </p>
                 )}
                 {nameClash && (
@@ -894,9 +1053,9 @@ export function CreateShipment() {
                 </div>
                 {crossBorder && <Notice>Cross-border lane: this ships as International and charges and COD are in {currency}.</Notice>}
               </div>
-            )}
+            </Section>)}
 
-            {step === 2 && (
+            {show(2) && (<Section n={2} onePage={onePage}>
               <div className="space-y-4">
                 <Field label="Product type" name="productType" register={register} errors={errors} required hint={type.hint}>
                   <select id="productType" className={clsx('input', errors.productType && 'input-error')} value={v.productType} onChange={(e) => applyProductType(e.target.value)}>
@@ -911,8 +1070,8 @@ export function CreateShipment() {
                     const e = errors.items?.[i] || {};
                     const it = v.items[i] || {};
                     return (
-                      <fieldset key={f.id} className="rounded-lg border border-line p-3">
-                        <div className="mb-2 flex items-center justify-between">
+                      <fieldset key={f.id} className={clsx('rounded-lg border border-line', onePage ? 'p-2' : 'p-3')}>
+                        <div className={clsx('flex items-center justify-between', onePage ? 'mb-1' : 'mb-2')}>
                           <legend className="text-sm font-semibold">Product {i + 1}</legend>
                           <span className="flex gap-1">
                             <button type="button" className="btn-ghost btn-sm" onClick={() => insert(i + 1, { ...getValues(`items.${i}`) })} title="Add a copy of this product"><Copy size={13} aria-hidden /> Add similar</button>
@@ -969,9 +1128,9 @@ export function CreateShipment() {
                   <p className="text-sm">{fields.length} product(s), {totalQty} unit(s). Declared value <b className="tabular-nums">{fmtCurrency(v.declaredValue, currency)}</b></p>
                 </div>
               </div>
-            )}
+            </Section>)}
 
-            {step === 3 && (
+            {show(3) && (<Section n={3} onePage={onePage}>
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <Field label="Pieces (boxes)" name="pieces" type="number" register={register} errors={errors} required placeholder="e.g. 1" hint="One label per piece" />
@@ -989,18 +1148,24 @@ export function CreateShipment() {
                     <Field label="Height (cm)" name="height" type="number" register={register} errors={errors} required placeholder="e.g. 15" min="1" />
                   </div>
                 ) : (
-                  <p className="text-xs text-ink-muted">Up to {DIMS_ABOVE_KG} kg the size is not needed. Above {DIMS_ABOVE_KG} kg, length, width and height are required.</p>
+                  <p className="field-hint text-xs text-ink-muted">Up to {DIMS_ABOVE_KG} kg the size is not needed. Above {DIMS_ABOVE_KG} kg, length, width and height are required.</p>
                 )}
+                {onePage ? (
+                  <p className="rounded-lg bg-surface px-2.5 py-1.5 text-[11.5px] text-ink-muted">
+                    Actual <b className="text-ink">{Number(v.weight) || 0} kg</b> · Volumetric <b className="text-ink">{Math.round(vol * 100) / 100} kg</b> · Chargeable <b className="text-ink">{q ? q.chargeableWeight : '-'} kg</b>
+                  </p>
+                ) : (
                 <div className="grid grid-cols-3 gap-2 rounded-lg bg-surface p-3 text-center text-sm">
                   <div><p className="text-xs text-ink-muted">Actual</p><p className="font-semibold">{Number(v.weight) || 0} kg</p></div>
                   <div><p className="text-xs text-ink-muted">Volumetric (LxWxH / 5000)</p><p className="font-semibold">{Math.round(vol * 100) / 100} kg</p></div>
                   <div><p className="text-xs text-ink-muted">Chargeable</p><p className="font-bold">{q ? q.chargeableWeight : '-'} kg</p></div>
                 </div>
+                )}
                 {type.fragile && v.packaging !== 'fragile' && <Notice tone="warn">Fragile goods without Fragile wrap are not covered for breakage.</Notice>}
               </div>
-            )}
+            </Section>)}
 
-            {step === 4 && (
+            {show(4) && (<Section n={4} onePage={onePage}>
               <div className="space-y-5">
                 <fieldset>
                   <legend className="label">Service type<span className="text-danger"> *</span></legend>
@@ -1025,16 +1190,7 @@ export function CreateShipment() {
                   <FieldError message={errors.service?.message} />
                 </fieldset>
 
-                {activeTerm ? (
-                  <Notice><b>Payment: {activeTerm.label}</b>. {activeTerm.hint} Set on the customer account.</Notice>
-                ) : (
-                  <fieldset>
-                    <legend className="label">Payment type<span className="text-danger"> *</span></legend>
-                    <div className="grid gap-2 sm:grid-cols-3">
-                      {PAYMENT_TYPES.map((p) => <ChoiceCard key={p.value} name="paymentType" value={p.value} register={register} checked={v.paymentType === p.value} title={p.label} hint={p.hint} />)}
-                    </div>
-                  </fieldset>
-                )}
+                {/* Payment type is not asked here: Retail is prepaid, Corporate uses the account's payment type (Sender section). */}
 
                 <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
                   {v.paymentType === 'cod' && (
@@ -1065,12 +1221,12 @@ export function CreateShipment() {
                   <FieldError message={errors.insurance?.message} />
                 </div>
                 <Field label="Delivery instructions" name="notes" register={register} errors={errors}>
-                  <textarea id="notes" rows={2} className={clsx('input', errors.notes && 'input-error')} placeholder="Call before delivery, office hours only, handle with care..." {...register('notes')} />
+                  <textarea id="notes" rows={onePage ? 1 : 2} className={clsx('input', errors.notes && 'input-error')} placeholder="Call before delivery, office hours only, handle with care..." {...register('notes')} />
                 </Field>
               </div>
-            )}
+            </Section>)}
 
-            {step === 5 && (v.paymentType === 'topay' ? (
+            {show(5) && (<Section n={5} onePage={onePage}>{v.paymentType === 'topay' ? (
               <div className="space-y-5">
                 <Notice>To Pay booking: nothing is collected now. The rider collects the delivery charges from the receiver at the door.</Notice>
                 <div className="flex items-baseline justify-between rounded-lg bg-surface p-3">
@@ -1090,7 +1246,7 @@ export function CreateShipment() {
                     {methods.map((m) => {
                       const noCredit = m.value === 'credit' && (!merchant || credit.available < duePKR);
                       const hint = m.value === 'credit' && merchant ? `Available ${fmtCurrency(credit.available)} of ${fmtCurrency(credit.limit)}` : m.hint;
-                      return <ChoiceCard key={m.value} name="payment.method" value={m.value} register={register} checked={method === m.value} disabled={noCredit} title={m.label} hint={hint} icon={METHOD_ICONS[m.value]} />;
+                      return <ChoiceCard key={m.value} name="payment.method" value={m.value} register={register} checked={method === m.value} disabled={noCredit} title={m.label} hint={onePage ? undefined : hint} icon={METHOD_ICONS[m.value]} />;
                     })}
                   </div>
                   <FieldError message={errors.payment?.method?.message} />
@@ -1135,9 +1291,9 @@ export function CreateShipment() {
                   <Notice>{fmtCurrency(due, currency)} is deducted from the COD of {fmtCurrency(v.cod, currency)}. The sender receives {fmtCurrency(Math.max(Number(v.cod) - due, 0), currency)} at settlement.</Notice>
                 )}
               </div>
-            ))}
+            )}</Section>)}
 
-            {step === 6 && (
+            {!onePage && step === 6 && (
               <div className="space-y-5">
                 {duplicate && (
                   <Notice tone="warn">
@@ -1146,6 +1302,7 @@ export function CreateShipment() {
                 )}
                 <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
                   <ReviewBlock title="Sender" step={0} onEdit={setStep}>
+                    <p className="text-xs font-semibold uppercase text-ink-muted">{retail ? 'Retail (walk-in)' : `Corporate${merchant ? ` · ${merchant.name}` : ''}`}</p>
                     <p className="font-medium">{v.sender.name}</p><p>{v.sender.address}, {v.sender.city}</p><p>{v.sender.phone}</p>
                   </ReviewBlock>
                   <ReviewBlock title="Receiver" step={1} onEdit={setStep}>
@@ -1180,17 +1337,47 @@ export function CreateShipment() {
               </div>
             )}
           </div>
+          {onePage && duplicate && (
+            <Notice tone="warn">
+              <Link className="font-semibold underline" to={`/shipments/${duplicate.id}`}>{duplicate.awb}</Link> was booked for this receiver in the last 30 minutes. Make sure this is not a duplicate.
+            </Notice>
+          )}
+          {onePage ? (
+            <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-line bg-white/95 py-1.5 pe-20 ps-3 shadow-lift backdrop-blur">
+              <div className="min-w-0 flex-1 text-xs text-ink-muted">
+                <p className="truncate font-semibold text-ink">
+                  {retail ? 'Retail' : merchant ? merchant.name : 'Corporate'}
+                  {originCity && destCity ? ` · ${originCity} → ${destCity}` : ''}
+                  {q ? ` · Zone ${q.zone} · ${q.chargeableWeight} kg` : ''}
+                  {` · ${serviceLabel(v.service)}`}
+                  {v.paymentType === 'cod' && Number(v.cod) > 0 ? ` · COD ${fmtCurrency(v.cod, currency)}` : ''}
+                </p>
+                {q ? (
+                  <p className="truncate tabular-nums">
+                    {[
+                      ['Freight', q.base + q.weight], ['Fuel', q.fuel], ['Remote', q.remote], ['COD fee', q.codFee], ['Insurance', q.insurance], ['Packing', q.packaging], ['Tax', q.tax],
+                    ].filter(([, n]) => n).map(([l, n]) => `${l} ${fmtCurrency(n, currency)}`).join(' + ')}
+                  </p>
+                ) : <p>Choose both cities to see the price.</p>}
+              </div>
+              <button type="button" className="text-xs font-medium text-ink-muted hover:text-danger" onClick={() => { writeDraft(draftKey, null); navigate('/shipments'); }}>Discard</button>
+              {q && <span className="text-sm">Total <b className="text-lg tabular-nums text-ink">{fmtCurrency(due, currency)}</b></span>}
+              <button type="submit" data-book="yes" className="btn-primary !py-1.5" disabled={booking}>{booking ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <CheckCircle2 size={15} aria-hidden />} {booking ? 'Booking...' : 'Book shipment'}</button>
+            </div>
+          ) : (
           <div className="flex items-center justify-between gap-3 border-t border-line bg-surface px-5 py-4 sm:px-6">
             <button type="button" className="btn-outline" disabled={step === 0} onClick={() => setStep((s) => s - 1)}><ChevronLeft size={15} aria-hidden /> Back</button>
             {step < LAST
               ? <button key="next" type="submit" className="btn-primary">Next: {STEPS[step + 1].title} <ChevronRight size={15} aria-hidden /></button>
               : <button key="submit" type="submit" className="btn-primary" disabled={booking}>{booking ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <CheckCircle2 size={15} aria-hidden />} {booking ? 'Booking...' : 'Confirm booking'}</button>}
           </div>
-          <div className="px-5 pb-4 pt-1 text-end sm:px-6"><button type="button" className="text-xs font-medium text-ink-muted underline-offset-2 hover:text-danger hover:underline" onClick={() => { writeDraft(draftKey, null); navigate('/shipments'); }}>Discard and exit</button></div>
+          )}
+          <div className={clsx('px-5 pb-4 pt-1 text-end sm:px-6', onePage && 'hidden')}><button type="button" className="text-xs font-medium text-ink-muted underline-offset-2 hover:text-danger hover:underline" onClick={() => { writeDraft(draftKey, null); navigate('/shipments'); }}>Discard and exit</button></div>
         </form>
 
-        <Card title="Booking summary" className="lg:sticky lg:top-20">
+        <Card title="Booking summary" className={clsx('lg:sticky lg:top-20', onePage && 'hidden')}>
           <dl className="mb-3 space-y-1.5 text-sm">
+            <div className="flex justify-between gap-2"><dt className="text-ink-muted">Booking</dt><dd className="truncate text-end font-medium">{retail ? 'Retail (walk-in)' : merchant ? `Corporate · ${merchant.name}` : 'Corporate'}</dd></div>
             <div className="flex justify-between gap-2"><dt className="text-ink-muted">Receiver</dt><dd className="truncate text-end font-medium">{v.receiver.name || '-'}{destCity ? `, ${destCity}` : ''}</dd></div>
             <div className="flex justify-between gap-2"><dt className="text-ink-muted">Products</dt><dd className="text-end">{fields.length} ({totalQty} units)</dd></div>
             <div className="flex justify-between gap-2"><dt className="text-ink-muted">Package</dt><dd className="text-end">{v.pieces || 0} pc, {v.weight || 0} kg</dd></div>

@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
-import { Bell, ChevronRight, Globe, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, UserCircle2, X } from 'lucide-react';
+import { Bell, ChevronDown, ChevronRight, Globe, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, UserCircle2, X } from 'lucide-react';
 import { useAuth } from '../../store/authStore.js';
 import { useDbSync } from '../../hooks/useDbSync.js';
 import { useUI } from '../../store/uiStore.js';
@@ -42,6 +42,12 @@ function Sidebar({ open, onClose }) {
   const nav = useMemo(() => navFor(role, can), [role, can]);
   // The mobile drawer always shows labels, whatever the desktop preference is.
   const collapsed = collapsedPref && !open;
+  // Groups fold like a dropdown: only the group of the current page is open; clicking a heading opens that one.
+  const { pathname } = useLocation();
+  const isIn = (path) => (path === '/' ? pathname === '/' : pathname === path || pathname.startsWith(`${path}/`));
+  const activeGroup = nav.find(({ items }) => items.some(({ path }) => isIn(path)))?.group || null;
+  const [openGroup, setOpenGroup] = useState(activeGroup);
+  useEffect(() => { if (activeGroup) setOpenGroup(activeGroup); }, [activeGroup]);
   return (
     <>
       {open && <div className="fixed inset-0 z-30 animate-fade-in bg-[#450A0A]/50 backdrop-blur-[2px] lg:hidden" onClick={onClose} aria-hidden />}
@@ -59,34 +65,59 @@ function Sidebar({ open, onClose }) {
           <Link to="/" onClick={onClose}><Logo compact={collapsed} dark /></Link>
           <button type="button" className="rounded-lg p-1.5 text-red-200 hover:bg-white/10 hover:text-white lg:hidden" onClick={onClose} aria-label="Close menu"><X size={18} /></button>
         </div>
-        <nav className="scroll-thin scroll-dark flex-1 space-y-5 overflow-y-auto px-3 pb-4 pt-2">
-          {nav.map(({ group, items }) => (
-            <div key={group}>
-              {!collapsed && <p className="mb-1.5 px-3 text-[10.5px] font-semibold uppercase tracking-[.12em] text-red-300/80">{group}</p>}
-              {collapsed && <span className="mx-auto mb-2 block h-px w-6 bg-white/10" aria-hidden />}
-              <ul className="space-y-0.5">
-                {items.map(({ path, nav: item }) => (
-                  <li key={path}>
-                    <NavLink
-                      to={path}
-                      end
-                      onClick={onClose}
-                      title={collapsed ? item.label : undefined}
-                      className={({ isActive }) => clsx(
-                        'group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition duration-150',
-                        collapsed && 'justify-center',
-                        isActive ? 'bg-primary font-semibold text-ink shadow-glow' : 'text-red-50/90 hover:bg-white/10 hover:text-white',
-                      )}
-                    >
-                      <item.icon size={18} className="shrink-0 transition-transform group-hover:scale-110" aria-hidden />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
-                      {collapsed && <span className="sr-only">{item.label}</span>}
-                    </NavLink>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
+        <nav className={clsx('scroll-thin scroll-dark flex-1 overflow-y-auto px-3 pb-4 pt-2', collapsed ? 'space-y-5' : 'space-y-1')}>
+          {nav.map(({ group, items }) => {
+            // A group with one link (e.g. Dashboard) shows the link itself; the icon-only sidebar shows every icon.
+            const foldable = !collapsed && items.length > 1;
+            const expanded = !foldable || openGroup === group;
+            const hasActive = group === activeGroup;
+            const id = `nav-${group.replace(/\W+/g, '-').toLowerCase()}`;
+            return (
+              <div key={group}>
+                {collapsed && <span className="mx-auto mb-2 block h-px w-6 bg-white/10" aria-hidden />}
+                {foldable && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenGroup(expanded ? null : group)}
+                    aria-expanded={expanded}
+                    aria-controls={id}
+                    className={clsx(
+                      'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[11px] font-semibold uppercase tracking-[.12em] transition hover:bg-white/5',
+                      hasActive || expanded ? 'text-white' : 'text-red-300/80 hover:text-red-100',
+                    )}
+                  >
+                    <span className="flex-1 text-start">{group}</span>
+                    {hasActive && !expanded && <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-label="current page is here" />}
+                    <span className="rounded-full bg-white/10 px-1.5 text-[10px] font-medium tracking-normal text-red-100">{items.length}</span>
+                    <ChevronDown size={15} className={clsx('transition-transform duration-200', expanded && 'rotate-180')} aria-hidden />
+                  </button>
+                )}
+                <div id={id} className={clsx('grid transition-[grid-template-rows] duration-200 ease-out', expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]')}>
+                  <ul className={clsx('space-y-0.5 overflow-hidden', foldable && expanded && 'pb-2 pt-0.5')} inert={expanded ? undefined : ''}>
+                    {items.map(({ path, nav: item }) => (
+                      <li key={path}>
+                        <NavLink
+                          to={path}
+                          end
+                          onClick={onClose}
+                          title={collapsed ? item.label : undefined}
+                          className={({ isActive }) => clsx(
+                            'group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition duration-150',
+                            collapsed && 'justify-center',
+                            isActive ? 'bg-primary font-semibold text-ink shadow-glow' : 'text-red-50/90 hover:bg-white/10 hover:text-white',
+                          )}
+                        >
+                          <item.icon size={18} className="shrink-0 transition-transform group-hover:scale-110" aria-hidden />
+                          {!collapsed && <span className="truncate">{item.label}</span>}
+                          {collapsed && <span className="sr-only">{item.label}</span>}
+                        </NavLink>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            );
+          })}
         </nav>
         <button type="button" onClick={toggle} className={clsx('mx-3 mb-3 hidden items-center gap-2 rounded-xl border border-white/10 px-3 py-2.5 text-xs font-medium text-red-200 transition hover:bg-white/10 hover:text-white lg:flex', collapsed && 'justify-center')} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
           {collapsed ? <PanelLeftOpen size={16} /> : <><PanelLeftClose size={16} /> Collapse</>}
@@ -340,8 +371,8 @@ export default function AppLayout() {
   const synced = useData((s) => s.synced);
   const { pathname } = useLocation();
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
-  // Long forms get the whole width: no sidebar while adding or editing a customer account.
-  const focus = /^\/accounts\/customers\/(new|[^/]+\/edit)$/.test(pathname);
+  // Long forms get the whole width: no sidebar while adding or editing a customer account or booking.
+  const focus = /^\/accounts\/customers\/(new|[^/]+\/edit)$/.test(pathname) || pathname === '/shipments/new';
   return (
     <div className="flex min-h-screen">
       <WelcomeDoor />
@@ -349,8 +380,8 @@ export default function AppLayout() {
       {!focus && <Sidebar open={mobileOpen} onClose={() => setMobileOpen(false)} />}
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar onMenu={focus ? null : () => setMobileOpen(true)} />
-        <main id="main" className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 px-3 py-4 sm:px-6 sm:py-6 lg:px-8">
-          <Breadcrumbs />
+        <main id="main" className={clsx('mx-auto w-full min-w-0 max-w-[1600px] flex-1 px-3 sm:px-6 lg:px-8', pathname === '/shipments/new' ? 'pb-1 pt-2' : 'py-4 sm:py-6')}>
+          {pathname !== '/shipments/new' && <Breadcrumbs />}
           {/* Keyed by path so a crashed screen recovers when the user navigates away. */}
           <ErrorBoundary key={pathname}>
             <Suspense fallback={<PageSkeleton />}>

@@ -3,9 +3,11 @@ import {
   ApiError, BUCKET, Query, T, canEditCustomer, canViewCustomer, createRow, customerPerms, deleteRow, getRowOrNull, isActive, isManagerOf, isSuper, listAll,
   nextCode, norm, requireSuper, updateRow,
 } from './context.js';
+import { CITY_NAMES, REGIONS } from './shared/geo.js';
+import { contactPerms } from './shipments.js';
 import { MSG, assert, checkCnic, checkEmail, checkPhone, isBusinessName, isIban, isNtn, isPersonName, last10, normalizeIban, num, nz } from './validate.js';
 
-const PLANS = ['cod', 'ftl', 'corporate', 'cargo'];
+const PLANS = ['cod', 'ftl', 'cargo']; // 'corporate' was removed; older accounts drop it on save
 const MAX_BANK_ACCOUNTS = 5;
 const PAYMENT_TYPES = ['cod', 'topay', 'credit', 'debit'];
 const DOC_TYPES = ['Company Docs', 'Agreement', 'Other']; // older rows may still carry earlier types
@@ -27,7 +29,7 @@ function customerData(c) {
     status: nz(c.status) || 'Active', kyc_status: nz(c.kyc_status) || 'Pending', notes: nz(c.notes),
     // 'shipment' was renamed to Full Truck Load ('ftl').
     payment_types: Array.isArray(c.payment_types) ? [...new Set(c.payment_types.map(String))] : [],
-    shipping_plans: Array.isArray(c.shipping_plans) ? [...new Set(c.shipping_plans.map(String).map((x) => (x === 'shipment' ? 'ftl' : x)))] : [],
+    shipping_plans: Array.isArray(c.shipping_plans) ? [...new Set(c.shipping_plans.map(String).map((x) => (x === 'shipment' ? 'ftl' : x)).filter((x) => x !== 'corporate'))] : [],
   };
   assert(data.business_name && isBusinessName(data.business_name), 'Business name: use letters, numbers and & . , - ( ) only (2-120 characters)');
   assert(data.owner_name && isPersonName(data.owner_name), 'Owner name: use letters only (2-80 characters)');
@@ -64,8 +66,14 @@ function customRatesJson(value) {
   assert(input && typeof input === 'object' && !Array.isArray(input), 'Custom prices are not valid');
   const out = {};
   for (const [plan, regions] of Object.entries(input)) {
+    if (plan === 'corporate') continue; // removed plan
     assert(PLANS.includes(plan), `Custom prices: unknown shipping plan "${plan}"`);
     if (!regions || typeof regions !== 'object') continue;
+    if (Array.isArray(regions.slabs)) {
+      const card = slabCardOrNull(regions);
+      if (card) out[plan] = card;
+      continue;
+    }
     for (const [region, prices] of Object.entries(regions)) {
       assert(/^[A-Za-z][A-Za-z ]{1,29}$/.test(region), `Custom prices: unknown region "${region}"`);
       if (!prices || typeof prices !== 'object') continue;
@@ -79,8 +87,64 @@ function customRatesJson(value) {
   }
   assert(Object.keys(out).length, 'Enter at least one custom price, or choose another rate card');
   const json = JSON.stringify(out);
-  assert(json.length <= 4000, 'Too many custom prices');
+  assert(json.length <= 16000, 'Too many custom prices: remove some destination columns or weight rows');
   return json;
+}
+
+const SLAB_KEYS = ['city', 'province', 'other'];
+const MAX_DEST_COLUMNS = 16;
+const priceOrNull = (v, where) => {
+  if (v === '' || v == null) return null;
+  const n = Number(v);
+  assert(Number.isFinite(n) && n >= 0 && n <= 1000000, `${where}: prices must be between 0 and 1,000,000`);
+  return n;
+};
+/**
+ * Weight-slab card: { slabs: [{ upTo, city, province, other, cols }], extra: { step, city, province, other, cols },
+ * columns: [{ scope: 'region' | 'city', value }] }. `cols` hold each destination column's price, in `columns` order.
+ * Blank prices are dropped (kept as null inside `cols`); a card with no price at all is left out (null).
+ */
+function slabCardOrNull(card) {
+  const columns = [];
+  const keepCol = [];
+  (Array.isArray(card.columns) ? card.columns : []).slice(0, MAX_DEST_COLUMNS).forEach((c, i) => {
+    const scope = c?.scope === 'city' ? 'city' : c?.scope === 'region' ? 'region' : null;
+    const value = String(c?.value || '').trim();
+    const known = scope === 'city' ? CITY_NAMES.includes(value) : REGIONS.includes(value);
+    if (!scope || !known || columns.some((x) => x.scope === scope && x.value === value)) return;
+    columns.push({ scope, value });
+    keepCol.push(i);
+  });
+  const colsOf = (r, where) => {
+    const out = keepCol.map((i) => priceOrNull(r?.cols?.[i], where));
+    while (out.length && out[out.length - 1] == null) out.pop();
+    return out;
+  };
+  const slabs = [];
+  const seen = new Set();
+  for (const s of card.slabs.slice(0, 12)) {
+    const upTo = Number(s?.upTo);
+    assert(Number.isFinite(upTo) && upTo > 0 && upTo <= 100000, 'Weight slabs: each weight must be between 0 and 100,000 kg');
+    assert(!seen.has(upTo), `Weight slabs: ${upTo} kg is listed twice`);
+    seen.add(upTo);
+    const row = { upTo };
+    for (const k of SLAB_KEYS) { const n = priceOrNull(s[k], `${upTo} kg`); if (n != null) row[k] = n; }
+    const cols = colsOf(s, `${upTo} kg`);
+    if (cols.length) row.cols = cols;
+    if (Object.keys(row).length > 1) slabs.push(row);
+  }
+  slabs.sort((a, b) => a.upTo - b.upTo);
+  const extra = {};
+  const step = Number(card.extra?.step);
+  extra.step = Number.isFinite(step) && step > 0 && step <= 100 ? step : 0.5;
+  for (const k of SLAB_KEYS) { const n = priceOrNull(card.extra?.[k], 'Additional weight'); if (n != null) extra[k] = n; }
+  const extraCols = colsOf(card.extra, 'Additional weight');
+  if (extraCols.length) extra.cols = extraCols;
+  if (!slabs.length) return null;
+  const out = columns.length ? { columns, slabs, extra } : { slabs, extra };
+  // Full Truck Load: one price per lane, any weight (a single row, no extra weight).
+  if (card.flat === true || card.flat === 'true') { out.flat = true; out.slabs = slabs.slice(0, 1); delete out.extra; }
+  return out;
 }
 
 /** Optional percentage: blank keeps the rate card default (null). */
@@ -279,18 +343,20 @@ export async function updateReceiver(ctx, me, p) {
   const { db } = ctx;
   const row = await getRowOrNull(db, T.receivers, String(p.id || ''));
   assert(row, 'Receiver not found', 404);
-  const c = await loadCustomer(db, row.customer_id);
-  const allowed = isActive(me) && (isSuper(me) || isManagerOf(me, c.branch_id) || row.created_by === me.id);
+  // Books: a customer id, "retail" (walk-in), or "sender:<either>" for senders.
+  const owner = String(row.customer_id).replace(/^sender:/, '');
+  const c = owner === 'retail' ? null : await loadCustomer(db, owner);
+  const allowed = isActive(me) && (isSuper(me) || (c ? isManagerOf(me, c.branch_id) : me.role === 'branch_manager') || row.created_by === me.id);
   if (!allowed) throw new ApiError('You cannot edit this receiver.', 403);
   const data = receiverFields(p);
-  // One receiver per phone and per CNIC within a customer, so lookups at booking stay unambiguous.
-  const others = async (col, value) => (await listAll(db, T.receivers, [Query.equal('customer_id', c.$id), Query.equal(col, value), Query.limit(2)]))
+  // One receiver per phone and per CNIC within a book, so lookups at booking stay unambiguous.
+  const others = async (col, value) => (await listAll(db, T.receivers, [Query.equal('customer_id', row.customer_id), Query.equal(col, value), Query.limit(2)]))
     .find((r) => r.$id !== row.$id);
   const samePhone = await others('phone_key', data.phone_key);
   assert(!samePhone, `${data.phone} is already saved for ${samePhone?.name}`);
   const sameCnic = data.cnic ? await others('cnic', data.cnic) : null;
   assert(!sameCnic, `This CNIC is already saved for ${sameCnic?.name}`);
-  await updateRow(db, T.receivers, row.$id, data, customerPerms(c));
+  await updateRow(db, T.receivers, row.$id, data, contactPerms(c));
   return { id: row.$id };
 }
 

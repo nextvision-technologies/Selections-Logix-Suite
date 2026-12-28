@@ -9,7 +9,7 @@ export function shipmentColumns({ money, lookups, compact = false }) {
   const cols = [
     { key: 'awb', header: 'AWB', render: (s) => <Link className="link" onClick={(e) => e.stopPropagation()} to={`/shipments/${s.id}`}>{s.awb}</Link>, value: (s) => s.awb },
     { key: 'receiver', header: 'Receiver', value: (s) => s.receiver.name },
-    { key: 'merchant', header: 'Merchant', value: (s) => lookups.merchantName(s.merchantId) },
+    { key: 'merchant', header: 'Merchant', value: (s) => (s.merchantId ? lookups.merchantName(s.merchantId) : 'Retail (walk-in)') },
     { key: 'route', header: 'Route', value: (s) => `${s.originCity} - ${s.destCity}` },
     { key: 'service', header: 'Service', value: (s) => serviceLabel(s.service), hidden: compact },
     { key: 'cod', header: 'COD', align: 'right', value: (s) => s.cod, render: (s) => (s.cod > 0 ? <span className="font-semibold text-danger-dark">{money(s.cod, s.currency)}</span> : '-'), exportValue: (s) => (s.cod > 0 ? `${s.currency} ${s.cod}` : '') },

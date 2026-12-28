@@ -173,7 +173,7 @@ const KINDS = {
       { key: 'pickup_address', label: 'Pickup address', required: true, check: (v) => (str(v).length >= 5 ? null : err('Pickup address is required')) },
       { key: 'pickup_city', label: 'Pickup city', required: true, check: (v) => (CITY_MAP[str(v)] ? null : err('Unknown city')) },
       { key: 'payment_types', label: 'Payment types', required: true, check: (v) => { const l = list(v); return l.length && l.every((x) => PAYMENT_TERMS.some((t) => t.value === x)) ? null : err('Use cod, topay, credit, debit (separate with |)'); } },
-      { key: 'shipping_plans', label: 'Plans', check: (v) => (list(v).every((x) => SHIPPING_PLANS.some((p) => p.value === x)) ? null : err('Use cod, ftl, corporate, cargo (separate with |)')) },
+      { key: 'shipping_plans', label: 'Plans', check: (v) => (list(v).every((x) => SHIPPING_PLANS.some((p) => p.value === x)) ? null : err('Use cod, ftl, cargo (separate with |)')) },
       { key: 'discount_pct', label: 'Discount %', check: (v) => (!str(v) || (num(v) >= 0 && num(v) <= 100) ? null : err('0 to 100')) },
       { key: 'credit_limit', label: 'Credit limit', check: (v) => (!str(v) || num(v) >= 0 ? null : err('0 or more')) },
     ],

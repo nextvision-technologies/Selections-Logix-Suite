@@ -183,15 +183,23 @@ export async function findReceiverByCnic(customerId, cnic, exceptPhone) {
   return rows[0] || null;
 }
 
-/** Saved receivers with their customer's name, most recently used first. Pass a customer id to narrow it. */
+// Address books (one table): "<customer id>" receivers of an account, "retail" walk-in receivers,
+// "sender:<customer id>" / "sender:retail" senders. Every booking saves its sender and receiver on the server.
+export const RETAIL_BOOK = 'retail';
+export const senderBook = (customerId) => `sender:${customerId || RETAIL_BOOK}`;
+
+/**
+ * Saved receivers with their customer's name, most recently used first. Pass a book id (customer id,
+ * "retail", or a sender book) to narrow it; without one, every receiver book (senders left out).
+ */
 export async function listReceivers(customerId) {
   const [rows, customers] = await Promise.all([
-    listAll(T.receivers, customerId ? [Query.equal('customer_id', customerId)] : []),
+    listAll(T.receivers, customerId ? [Query.equal('customer_id', customerId)] : [Query.notStartsWith('customer_id', 'sender:')]),
     customerId ? [] : listAll(T.customers, [Query.select(['$id', 'business_name'])]),
   ]);
   const c = byId(customers);
   return rows
-    .map((r) => ({ ...r, customer: c[r.customer_id]?.business_name || '' }))
+    .map((r) => ({ ...r, customer: r.customer_id === RETAIL_BOOK ? 'Retail (walk-in)' : c[r.customer_id]?.business_name || '' }))
     .sort((a, b) => String(b.last_used_at || '').localeCompare(String(a.last_used_at || '')));
 }
 

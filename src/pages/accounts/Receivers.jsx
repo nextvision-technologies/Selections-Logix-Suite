@@ -91,7 +91,7 @@ function ReceiverShipments({ receiver, onClose, onEdit }) {
   const list = useMemo(() => {
     if (!receiver) return [];
     const key = phoneKey(receiver.phone);
-    return shipments.filter((s) => s.merchantId === receiver.customer_id && phoneKey(s.receiver?.phone) === key);
+    return shipments.filter((s) => (receiver.customer_id === 'retail' ? !s.merchantId : s.merchantId === receiver.customer_id) && phoneKey(s.receiver?.phone) === key);
   }, [shipments, receiver]);
   if (!receiver) return null;
   return (
@@ -106,7 +106,7 @@ function ReceiverShipments({ receiver, onClose, onEdit }) {
         <div><dt className="text-xs text-ink-muted">Phone</dt><dd>{receiver.phone}{receiver.alt_phone ? ` / ${receiver.alt_phone}` : ''}</dd></div>
         <div><dt className="text-xs text-ink-muted">CNIC</dt><dd className="font-mono">{receiver.cnic ? maskNationalId(receiver.cnic) : '-'}</dd></div>
         <div className="sm:col-span-2"><dt className="text-xs text-ink-muted">Address</dt><dd>{receiver.address}{receiver.landmark ? ` (near ${receiver.landmark})` : ''}, {receiver.city}{receiver.zone ? ` - ${receiver.zone}` : ''}</dd></div>
-        {receiver.customer && user.role !== 'merchant' && <div><dt className="text-xs text-ink-muted">Customer</dt><dd><Link className="link" to={`/accounts/customers/${receiver.customer_id}`}>{receiver.customer}</Link></dd></div>}
+        {receiver.customer && user.role !== 'merchant' && <div><dt className="text-xs text-ink-muted">Customer</dt><dd>{receiver.customer_id === 'retail' ? receiver.customer : <Link className="link" to={`/accounts/customers/${receiver.customer_id}`}>{receiver.customer}</Link>}</dd></div>}
         <div><dt className="text-xs text-ink-muted">First saved</dt><dd>{fmtDate(receiver.created_at)}</dd></div>
       </dl>
       <p className="mb-2 text-sm font-semibold">Shipments ({list.length})</p>

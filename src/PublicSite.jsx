@@ -5,6 +5,7 @@ import { Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { BusyBar, PageSkeleton, ToastHost } from './components/ui/index.jsx';
 import { ErrorBoundary } from './components/layout/Fallbacks.jsx';
+import ChatBot from './components/ChatBot.jsx';
 import { PublicLayout, PublicHome, PublicFlow, PublicAbout, PublicContact, TrackPage } from './routes/index.jsx';
 
 /** Links from before the move (e.g. /shipments/SLX100001, /login) open the same screen under /admin. */
@@ -33,6 +34,7 @@ export default function PublicSite() {
       </Suspense>
       <BusyBar />
       <ToastHost />
+      <ChatBot />
     </ErrorBoundary>
   );
 }

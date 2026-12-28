@@ -1,4 +1,6 @@
 import { Suspense } from 'react';
+import ChatBot from './components/ChatBot.jsx';
+import { useAuth } from './store/authStore.js';
 import { Route, Routes } from 'react-router-dom';
 import AppLayout from './components/layout/AppLayout.jsx';
 import { BusyBar, ConfirmHost, PageSkeleton, ToastHost } from './components/ui/index.jsx';
@@ -6,6 +8,7 @@ import { ErrorBoundary, Forbidden, NotFound } from './components/layout/Fallback
 import { Guard, RequireAuth, routeTable, LoginPage } from './routes/index.jsx';
 
 export default function App() {
+  const signedIn = useAuth((s) => Boolean(s.user));
   return (
     <ErrorBoundary>
       <Suspense fallback={<div className="p-6"><PageSkeleton /></div>}>
@@ -23,6 +26,7 @@ export default function App() {
       <BusyBar />
       <ToastHost />
       <ConfirmHost />
+      {signedIn && <ChatBot app />}
     </ErrorBoundary>
   );
 }
