@@ -81,8 +81,13 @@ export default function ChatBot({ app = false }) {
     try {
       const res = await callApiQuiet('chat', { messages: next.map(({ role, text: t }) => ({ role, text: t })) });
       setMessages((m) => [...m, { role: 'assistant', text: res?.reply || 'Maazrat, dobara try karein.', parcels: res?.parcels?.length ? res.parcels : undefined }]);
-    } catch {
-      setMessages((m) => [...m, { role: 'assistant', text: 'Maazrat, abhi connection mein masla aa raha hai. Thori der baad dobara try karein. Shukriya! 😊' }]);
+    } catch (e) {
+      // Staff see the real reason when the server has not been updated with the chatbot yet.
+      const notDeployed = /Unknown action/i.test(e?.message || '');
+      const text = notDeployed && app
+        ? 'Chatbot abhi server par deploy nahi hua (Appwrite function purana hai). Admin "npm run appwrite:push:function" chala de, phir main jawab de sakunga.'
+        : 'Maazrat, abhi connection mein masla aa raha hai. Thori der baad dobara try karein. Shukriya! 😊';
+      setMessages((m) => [...m, { role: 'assistant', text }]);
     } finally {
       setBusy(false);
     }

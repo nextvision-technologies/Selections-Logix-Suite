@@ -96,20 +96,65 @@ export const callApi = (action, payload = {}) => trackBusy(runApi(action, payloa
 /** Same call without the top busy bar (e.g. the chatbot, which shows its own typing dots). */
 export const callApiQuiet = (action, payload = {}) => runApi(action, payload);
 
+/**
+ * An api call that failed, with everything needed to see why: the action, the HTTP status, the
+ * server's own words, the Appwrite execution id and (for known problems) the cause and the fix.
+ */
+export class ApiCallError extends Error {
+  constructor(message, details) {
+    super(message);
+    this.name = 'ApiCallError';
+    Object.assign(this, details);
+  }
+}
+
+/** Known server problems -> the real cause and what to do. */
+function diagnose(action, raw, payload) {
+  const text = String(raw || '');
+  if (/Unknown action/i.test(text)) {
+    return `The server function on Appwrite is older than this app: it has no "${action}" action. Deploy it: npm run appwrite:push:function`;
+  }
+  if (action === 'customers.save' && /at least one custom price/i.test(text)) {
+    const rates = payload?.customer?.custom_rates || {};
+    const sentSlabs = Object.values(rates).some((c) => Array.isArray(c?.slabs));
+    if (sentSlabs) return 'This app sent weight-slab prices, but the server function on Appwrite is the old version that only reads region prices, so it sees none. Deploy the new function: npm run appwrite:push:function';
+    return 'No price was filled in the custom rate card for the chosen shipping plans. Fill at least one price, or choose another rate card.';
+  }
+  if (/Invalid document structure|Invalid row structure|too long|must be no longer than|size/i.test(text) && /custom_rates/i.test(text)) {
+    return 'The custom rate card is larger than the "custom_rates" column allows. In Appwrite: Databases > logix > customers > custom_rates, set Size to 16000.';
+  }
+  if (/could not be found|not found/i.test(text) && /cities/i.test(text)) {
+    return 'The "cities" table does not exist yet. Create it in Appwrite (Databases > logix) as described in appwrite.config.json.';
+  }
+  if (/Unknown attribute|Unknown column|Invalid document structure|Invalid row structure/i.test(text)) {
+    const col = text.match(/"([a-z_]+)"/i)?.[1];
+    return `The database is missing a column${col ? ` ("${col}")` : ''} that the server writes. Add it in Appwrite (see appwrite.config.json).`;
+  }
+  return '';
+}
+
 async function runApi(action, payload) {
+  const at = new Date().toISOString();
+  const fail = (message, extra = {}) => new ApiCallError(message, { action, at, hint: diagnose(action, extra.serverMessage || message, payload), ...extra });
   let exec;
   try {
     exec = await functions.createExecution({ functionId: API_FUNCTION, body: JSON.stringify({ action, ...payload }), method: ExecutionMethod.POST });
   } catch (e) {
-    if (e.code === 404) throw new Error(`The "${API_FUNCTION}" function is not deployed. Run: npx appwrite push functions (README > Backend setup).`);
-    if (e.code === 401) throw new Error('Your session has expired. Please sign in again.');
-    throw new Error(friendlyError(e.message));
+    if (e.code === 404) throw fail(`The "${API_FUNCTION}" function is not deployed. Run: npx appwrite push functions (README > Backend setup).`, { status: 404, serverMessage: e.message });
+    if (e.code === 401) throw fail('Your session has expired. Please sign in again.', { status: 401, serverMessage: e.message });
+    throw fail(friendlyError(e.message), { status: e.code || null, serverMessage: e.message });
   }
   let data = null;
   try { data = exec.responseBody ? JSON.parse(exec.responseBody) : null; } catch { data = null; }
+  const base = { status: exec.responseStatusCode || null, executionId: exec.$id || null, executionStatus: exec.status };
   if (exec.status === 'failed' || (exec.status !== 'completed' && !data)) {
-    throw new Error(`The "${API_FUNCTION}" function failed${exec.errors ? `: ${String(exec.errors).slice(0, 200)}` : ''}. Check its logs in the Appwrite console.`);
+    throw fail(`The "${API_FUNCTION}" function failed${exec.errors ? `: ${String(exec.errors).slice(0, 200)}` : ''}. Check its logs in the Appwrite console.`, {
+      ...base, serverMessage: String(exec.errors || exec.responseBody || '').slice(0, 2000),
+    });
   }
-  if (exec.responseStatusCode >= 400 || data?.error) throw new Error(friendlyError(data?.error || `Request failed (${exec.responseStatusCode})`));
+  if (exec.responseStatusCode >= 400 || data?.error) {
+    const raw = data?.error || `Request failed (${exec.responseStatusCode})`;
+    throw fail(friendlyError(raw), { ...base, serverMessage: raw });
+  }
   return data;
 }

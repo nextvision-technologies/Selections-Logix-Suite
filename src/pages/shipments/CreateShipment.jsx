@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { RETAIL_BOOK, findReceiver, findReceiverByCnic, listReceivers, senderBook } from '../../lib/api.js';
 import CityOptions from '../../components/CityOptions.jsx';
+import ServerErrorBox from '../../components/ServerErrorBox.jsx';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -717,6 +718,7 @@ export function CreateShipment() {
   };
 
   const [booking, setBooking] = useState(false);
+  const [bookError, setBookError] = useState(null); // the server's real reason when booking fails
   const onSubmit = async (data) => {
     const issues = runRules();
     if (issues.length) {
@@ -736,9 +738,11 @@ export function CreateShipment() {
     setBooking(true);
     try {
       // The server prices the booking and assigns the AWB; the draft stays until it succeeds.
+      setBookError(null);
       shipment = await createShipment({ ...data, payment });
     } catch (e) {
       toast.error(e.message);
+      setBookError(e);
       return;
     } finally {
       setBooking(false);
@@ -1339,6 +1343,7 @@ export function CreateShipment() {
               </div>
             )}
           </div>
+          {bookError && <ServerErrorBox error={bookError} title="The shipment was not booked" onClose={() => setBookError(null)} />}
           {onePage && duplicate && (
             <Notice tone="warn">
               <Link className="font-semibold underline" to={`/shipments/${duplicate.id}`}>{duplicate.awb}</Link> was booked for this receiver in the last 30 minutes. Make sure this is not a duplicate.

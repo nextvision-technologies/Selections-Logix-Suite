@@ -16,6 +16,7 @@ import { useAuth } from '../../store/authStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
 import { CITY_MAP } from '../../data/geo.js';
 import CityOptions from '../../components/CityOptions.jsx';
+import ServerErrorBox from '../../components/ServerErrorBox.jsx';
 import { useData } from '../../store/dataStore.js';
 import { formatCnic, fmtCurrency, fmtDate } from '../../utils/format.js';
 import { syncFromDb } from '../../hooks/useDbSync.js';
@@ -369,6 +370,7 @@ export function CustomerForm() {
   const skipCityEffect = useRef(false);
   const [existingDocs, setExistingDocs] = useState([]);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null); // the server's real reason when a save fails
 
   const { register, control, handleSubmit, watch, reset, setValue, getValues, setError, clearErrors, trigger, setFocus, formState: { errors } } = useForm({ resolver: zodResolver(schema), defaultValues: { ...EMPTY, create_login: !isEdit && isAdmin }, mode: 'onTouched' });
   const pickups = useFieldArray({ control, name: 'pickups' });
@@ -644,6 +646,7 @@ export function CustomerForm() {
 
   const onSubmit = async (v) => {
     setSaving(true);
+    setSaveError(null);
     try {
       const { pickups: pk, contacts: ct, banks: bk, create_login: wantLogin, login_password: loginPassword, custom_rates: cr, legacy_rates: legacyRates, ...rest } = v;
       const plans = rest.shipping_plans || [];
@@ -698,6 +701,7 @@ export function CustomerForm() {
       }
     } catch (e) {
       toast.error(e.message);
+      setSaveError(e);
     } finally {
       setSaving(false);
     }
@@ -1286,6 +1290,12 @@ export function CustomerForm() {
               </ul>
             )}
           </Card>
+        </div>
+      )}
+
+      {saveError && (
+        <div className="mt-6">
+          <ServerErrorBox error={saveError} title={isEdit ? 'The customer account was not updated' : 'The customer account was not created'} onClose={() => setSaveError(null)} />
         </div>
       )}
 
