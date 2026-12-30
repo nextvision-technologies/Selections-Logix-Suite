@@ -70,7 +70,11 @@ const KINDS = {
       { key: 'receiver_address', label: 'Address', required: true, check: (v) => (str(v).length >= 5 ? null : err('Address is too short')) },
       { key: 'receiver_landmark', label: 'Landmark', check: (v) => (str(v).length <= 120 ? null : err('At most 120 characters')) },
       { key: 'receiver_city', label: 'City', required: true, check: (v) => (CITY_MAP[str(v)] ? null : err('Unknown city (e.g. Lahore, Karachi, Islamabad)')) },
-      { key: 'receiver_zone', label: 'Zone', check: (v, row) => (!str(v) ? warn('No zone given') : CITY_MAP[str(row.receiver_city)] && !zoneFor(str(row.receiver_city), v) ? err(`Not a zone of ${str(row.receiver_city)} (e.g. North, Central)`) : null) },
+      { key: 'receiver_zone', label: 'Zone', check: (v, row) => {
+        const city = str(row.receiver_city);
+        if (!(ZONES[city] || []).length) return null; // the city has no delivery zones
+        return !str(v) ? warn('No zone given') : !zoneFor(city, v) ? err(`Not a zone of ${city} (e.g. North, Central)`) : null;
+      } },
       { key: 'product_type', label: 'Product type', check: (v) => (!str(v) || productTypeFor(v) ? null : err('Unknown product type')) },
       { key: 'item_name', label: 'Item', required: true, check: (v) => (str(v) ? null : err('Item name is required')) },
       { key: 'qty', label: 'Qty', check: (v) => (!str(v) || (Number.isInteger(num(v)) && num(v) >= 1) ? null : err('Whole number, 1 or more')) },

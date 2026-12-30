@@ -1,7 +1,9 @@
 // The public website at the site root (/, /track, /flow, /about, /contact). The staff and
 // merchant app lives under /admin as a separate router (see main.jsx), so signing in never
 // hides the website in the same browser.
-import { Suspense, useEffect } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { applyCityRows } from './data/geo.js';
+import { listCities } from './lib/api.js';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { BusyBar, PageSkeleton, ToastHost } from './components/ui/index.jsx';
 import { ErrorBoundary } from './components/layout/Fallbacks.jsx';
@@ -16,6 +18,9 @@ function ToAdmin() {
 }
 
 export default function PublicSite() {
+  // Cities added or edited on the Cities page also show on the website.
+  const [, setCitiesLoaded] = useState(0);
+  useEffect(() => { listCities().then((rows) => { applyCityRows(rows); setCitiesLoaded((n) => n + 1); }).catch(() => {}); }, []);
   return (
     <ErrorBoundary>
       <Suspense fallback={<div className="p-6"><PageSkeleton /></div>}>

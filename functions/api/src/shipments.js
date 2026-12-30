@@ -170,6 +170,7 @@ export async function createShipment(ctx, me, { form = {} }) {
   const origin = CITY_MAP[sender.city];
   const dest = CITY_MAP[receiver.city];
   assert(origin && dest, 'Choose the sender and receiver cities');
+  assert(origin.active !== false && dest.active !== false, `${origin.active === false ? origin.name : dest.name} is switched off on the Cities page`);
 
   let cust = null;
   if (retail) {

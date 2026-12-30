@@ -281,6 +281,28 @@
       ]
     },
     {
+      "$id": "cities",
+      "databaseId": "logix",
+      "name": "cities",
+      "enabled": true,
+      "rowSecurity": false,
+      "$permissions": ["read(\"any\")"],
+      "columns": [
+        { "key": "name", "type": "varchar", "size": 60, "required": true, "array": false },
+        { "key": "code", "type": "varchar", "size": 5, "required": true, "array": false },
+        { "key": "province", "type": "varchar", "size": 30, "required": true, "array": false },
+        { "key": "reporting_city", "type": "varchar", "size": 40, "required": true, "array": false },
+        { "key": "hub", "type": "varchar", "size": 40, "required": true, "array": false },
+        { "key": "d_zone", "type": "varchar", "size": 40, "required": true, "array": false },
+        { "key": "area", "type": "varchar", "size": 10, "required": true, "array": false },
+        { "key": "branch_id", "type": "varchar", "size": 36, "required": true, "array": false },
+        { "key": "remote", "type": "boolean", "required": false, "array": false, "default": false },
+        { "key": "active", "type": "boolean", "required": false, "array": false, "default": true },
+        { "key": "updated_by", "type": "varchar", "size": 36, "required": false, "array": false }
+      ],
+      "indexes": []
+    },
+    {
       "$id": "pricing",
       "databaseId": "logix",
       "name": "pricing",

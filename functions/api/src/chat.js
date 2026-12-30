@@ -9,7 +9,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { DB, Query, T, listAll } from './context.js';
 import { toShipment, track } from './shipments.js';
-import { CITY_NAMES } from './shared/geo.js';
+import { CITY_GROUPS, CITY_MAP, NCL_SERVICE_CITIES, PK_CITY_COUNT } from './shared/geo.js';
 import { SERVICES, SHIPPING_PLANS } from './shared/pricing.js';
 import { STATUS } from './shared/status.js';
 import { COMPANY } from './shared/company.js';
@@ -38,7 +38,7 @@ const SYSTEM = `You are "NCL Assistant", the friendly customer-help chatbot of $
 
 # Facts you may use
 - Website pages: Home (/), Track Parcel (/track), Our Flow (/flow), About (/about), Contact (/contact). Staff and merchants sign in at /admin/login.
-- Cities served: ${CITY_NAMES.join(', ')}.
+- Delivery network: ${PK_CITY_COUNT} cities and towns across Pakistan (${CITY_GROUPS.filter(([r]) => r !== 'UAE').map(([r, n]) => `${r} ${n.length}`).join(', ')}) plus Dubai and Sharjah. NCL's own service cities: ${NCL_SERVICE_CITIES.join(', ')}. To check one town, use the check_city tool.
 - Services: ${SERVICES.map((s) => `${s.label} (about ${s.days} day${s.days > 1 ? 's' : ''})`).join(', ')}.
 - Shipping plans: ${SHIPPING_PLANS.map((p) => `${p.label}: ${p.hint}`).join(' ')}
 - Parcel journey (statuses): ${[STATUS.BOOKED, STATUS.PICKED, STATUS.ORIGIN, STATUS.TRANSIT, STATUS.DEST, STATUS.OFD, STATUS.DELIVERED].join(' -> ')}. Other statuses: ${STATUS.FAILED} (the rider could not deliver; it will be tried again), ${STATUS.REATTEMPT}, ${STATUS.RTO} and ${STATUS.RETURNED} (going back to the sender), ${STATUS.CANCELLED}.
@@ -55,7 +55,7 @@ ${contactLines.length ? `- Contact: ${contactLines.join('; ')}.` : '- Contact: p
 - Do not reveal receivers' phone numbers or other personal details beyond what the tools return.
 - If you cannot help with something, say so kindly and point them to the Contact page.`;
 
-const TOOLS = [
+const TOOLS_BASE = [
   {
     name: 'track_parcel',
     description: 'Look up one parcel by its tracking number (AWB, e.g. SLX100001). Returns its status, cities, service, expected delivery and history. Anyone may use it.',
@@ -67,6 +67,28 @@ const TOOLS = [
     },
   },
 ];
+const CHECK_CITY_TOOL = {
+  name: 'check_city',
+  description: 'Check whether a city or town is in the NCL delivery network. Returns its province, reporting city (the hub that handles it), zone and region, or close matches when the spelling differs.',
+  input_schema: {
+    type: 'object',
+    properties: { city: { type: 'string', description: 'City or town name as the user wrote it' } },
+    required: ['city'],
+    additionalProperties: false,
+  },
+};
+
+function checkCityTool({ city }) {
+  const q = String(city || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!q) return { found: false };
+  const names = Object.keys(CITY_MAP);
+  const exact = names.find((n) => n.toLowerCase() === q) || names.find((n) => n.toLowerCase().replace(/\s/g, '') === q.replace(/\s/g, ''));
+  const info = (n) => ({ city: n, province: CITY_MAP[n].region, reportingCity: CITY_MAP[n].reportingCity, zone: CITY_MAP[n].hub, region: CITY_MAP[n].area, nclServiceCity: NCL_SERVICE_CITIES.includes(n) });
+  if (exact) return { found: true, ...info(exact) };
+  const close = names.filter((n) => n.toLowerCase().includes(q) || q.includes(n.toLowerCase())).slice(0, 5);
+  return { found: false, closeMatches: close.map(info) };
+}
+
 const MY_PARCELS_TOOL = {
   name: 'my_parcels',
   description: 'List the signed-in user\'s own parcels booked in a date range (Pakistan time), newest first, with status. Use it for "today\'s parcels", "aaj ki parcels", "kal ki", "this week", "pending/delivered parcels" and similar. Dates are YYYY-MM-DD.',
@@ -81,6 +103,8 @@ const MY_PARCELS_TOOL = {
     additionalProperties: false,
   },
 };
+
+const TOOLS = [...TOOLS_BASE, CHECK_CITY_TOOL];
 
 // ---------------------------------------------------------------- tools
 const pkDate = (d = new Date()) => new Date(d.getTime() + PK_OFFSET_MIN * 60000).toISOString().slice(0, 10);
@@ -143,6 +167,7 @@ async function myParcelsTool(ctx, me, { from, to, status }) {
 async function runTool(ctx, me, name, input) {
   try {
     if (name === 'track_parcel') return await trackTool(ctx, input);
+    if (name === 'check_city') return checkCityTool(input);
     if (name === 'my_parcels') return me ? await myParcelsTool(ctx, me, input) : { error: 'The user is not signed in.' };
     return { error: `Unknown tool ${name}` };
   } catch (e) {
@@ -247,7 +272,12 @@ async function ruleReply(ctx, me, raw) {
 
   if (has(text, ['track', 'kahan', 'kidhar', 'status'])) return say('Zaroor! Apni parcel ka tracking number (jaise SLX100001) likh dein, main abhi status bata deta hoon.', 'Sure! Type your tracking number (like SLX100001) and I\'ll check the status right away.');
   if (has(text, ['price', 'rate', 'charges', 'kitna', 'kitne', 'cost', 'qeemat', 'qimat'])) return say('Rate parcel ke wazan, cities, service aur aap ke plan par depend karta hai. Booking ke waqt exact price saamne aa jati hai, ya hamari team aap ko rates bhej degi. Contact page se raabta kar lein!', 'Rates depend on weight, cities, service and your plan. The booking screen shows the exact price, or our team can share rates with you. Just reach out on the Contact page!');
-  if (has(text, ['city', 'cities', 'shehar', 'sheher', 'deliver', 'kahan tak'])) return say(`Hum in cities mein service dete hain: ${CITY_NAMES.join(', ')}. Network barh raha hai!`, `We currently serve: ${CITY_NAMES.join(', ')}. Our network keeps growing!`);
+  const town = Object.keys(CITY_MAP).find((c) => c.length > 3 && text.includes(` ${c.toLowerCase()} `));
+  if (town && has(text, ['deliver', 'service', 'jata', 'jati', 'jaati', 'hoti', 'available', 'bhej', 'city', 'shehar'])) {
+    const c = CITY_MAP[town];
+    return say(`Ji haan! ${town} (${c.region}) hamare network mein hai. Wahan ki parcels ${c.reportingCity} se handle hoti hain. Booking ke waqt exact rate aa jata hai.`, `Yes! ${town} (${c.region}) is in our network, handled from ${c.reportingCity}. The booking screen shows the exact price.`);
+  }
+  if (has(text, ['city', 'cities', 'shehar', 'sheher', 'deliver', 'kahan tak'])) return say(`Hum Pakistan ke ${PK_CITY_COUNT} shehron mein deliver karte hain, aur Dubai aur Sharjah mein bhi. Apne shehar ka naam likhein, main check kar deta hoon!`, `We deliver to ${PK_CITY_COUNT} cities and towns across Pakistan, plus Dubai and Sharjah. Type your town and I'll check it!`);
   if (has(text, ['cod', 'cash on delivery', 'payment', 'paisa', 'paise', 'payout'])) return say('COD mein rider receiver se cash leta hai, aur NCL charges aur taxes kaat kar payout mein merchant ko raqam bhej deti hai. Aap ka paisa mehfooz hai!', 'With COD the rider collects cash from the receiver, and NCL pays it to the merchant in payouts after charges and taxes. Your money is in safe hands!');
   if (has(text, ['account', 'register', 'signup', 'sign up', 'merchant', 'business', 'join'])) return say('Bahut khoob! Business account NCL team kholti hai. Contact page par apni details bhej dein, hamari team jald raabta karegi.', 'Great to hear! Business accounts are opened by the NCL team. Send your details from the Contact page and we\'ll get back to you soon.');
   if (has(text, ['contact', 'phone', 'number', 'whatsapp', 'email', 'raabta', 'rabta'])) return say(`Hum se raabta karne ke liye Contact page (/contact) dekhein${contactLines.length ? `: ${contactLines.join(', ')}` : ''}. Hum khushi se madad karenge!`, `You can reach us from the Contact page (/contact)${contactLines.length ? `: ${contactLines.join(', ')}` : ''}. We'd love to help!`);

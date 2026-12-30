@@ -6,7 +6,7 @@ import clsx from 'clsx';
 import { LayoutDashboard, LogIn, Mail, MapPin, Menu, Phone, X } from 'lucide-react';
 import { Logo } from '../../components/layout/AppLayout.jsx';
 import { useAuth } from '../../store/authStore.js';
-import { CITY_NAMES } from '../../data/geo.js';
+import { PK_CITY_COUNT } from '../../data/geo.js';
 import { COMPANY } from '../../data/company.js';
 
 export const PUBLIC_LINKS = [
@@ -80,7 +80,7 @@ export default function PublicLayout() {
               {COMPANY.phone && <li className="flex items-center gap-2"><Phone size={15} aria-hidden /> <a href={`tel:${COMPANY.phone.replace(/\s/g, '')}`} className="hover:text-white">{COMPANY.phone}</a></li>}
               {COMPANY.email && <li className="flex items-center gap-2"><Mail size={15} aria-hidden /> <a href={`mailto:${COMPANY.email}`} className="hover:text-white">{COMPANY.email}</a></li>}
               {COMPANY.address && <li className="flex items-start gap-2"><MapPin size={15} className="mt-0.5 shrink-0" aria-hidden /> {COMPANY.address}</li>}
-              <li className="pt-1 text-xs text-red-200">Serving {CITY_NAMES.join(', ')}.</li>
+              <li className="pt-1 text-xs text-red-200">Serving {PK_CITY_COUNT} cities across Pakistan, plus Dubai and Sharjah.</li>
             </ul>
           </div>
         </div>

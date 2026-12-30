@@ -7,7 +7,7 @@ import {
   ArrowRight, Banknote, Building2, CheckCircle2, ClipboardList, Clock, Globe2, HandCoins, HeartHandshake, Mail, MapPin, MessageCircle,
   PackageCheck, PackageSearch, Phone, RotateCcw, ScanLine, Search, Send, ShieldCheck, Truck, Warehouse, Eye,
 } from 'lucide-react';
-import { CITY_NAMES } from '../../data/geo.js';
+import { CITY_GROUPS, NCL_SERVICE_CITIES, PK_CITY_COUNT } from '../../data/geo.js';
 import { COMPANY } from '../../data/company.js';
 import { toast } from '../../store/uiStore.js';
 import { isPhone } from '../../utils/validation.js';
@@ -124,9 +124,15 @@ export function PublicHome() {
       </section>
 
       <Section eyebrow="Coverage" title="Where we deliver">
+        <p className="mb-4 max-w-2xl text-ink-muted">
+          {PK_CITY_COUNT} cities and towns across Pakistan, plus Dubai and Sharjah. NCL&apos;s own service cities:
+        </p>
         <div className="flex flex-wrap gap-2">
-          {CITY_NAMES.map((c) => <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-ink shadow-sm"><MapPin size={14} className="text-red-600" aria-hidden /> {c}</span>)}
+          {NCL_SERVICE_CITIES.map((c) => <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-ink shadow-sm"><MapPin size={14} className="text-red-600" aria-hidden /> {c}</span>)}
         </div>
+        <p className="mt-4 text-sm text-ink-muted">
+          {CITY_GROUPS.filter(([r]) => r !== 'UAE').map(([r, names]) => `${r} ${names.length}`).join(' · ')}
+        </p>
       </Section>
 
       <section className="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
@@ -219,7 +225,7 @@ export function PublicAbout() {
       </section>
       <Section eyebrow="Our network" title="Cities we serve">
         <div className="flex flex-wrap gap-2">
-          {CITY_NAMES.map((c) => <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-ink shadow-sm"><Building2 size={14} className="text-red-600" aria-hidden /> {c}</span>)}
+          {NCL_SERVICE_CITIES.map((c) => <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-ink shadow-sm"><Building2 size={14} className="text-red-600" aria-hidden /> {c}</span>)}
         </div>
       </Section>
     </>

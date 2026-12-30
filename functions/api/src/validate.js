@@ -19,17 +19,9 @@ const IBAN_LENGTH = { PK: 24, AE: 23, SA: 24, GB: 22, QA: 29, OM: 23, BH: 22, KW
 export const normalizeIban = (v = '') => String(v).replace(/\s+/g, '').toUpperCase();
 export function isIban(v) {
   const iban = normalizeIban(v);
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return false;
+  if (!/^[A-Z]{2}[A-Z0-9]{13,32}$/.test(iban)) return false;
   const want = IBAN_LENGTH[iban.slice(0, 2)];
-  if (want && iban.length !== want) return false;
-  if (iban.startsWith('PK') && !/^PK\d{2}[A-Z]{4}[A-Z0-9]{16}$/.test(iban)) return false;
-  const moved = iban.slice(4) + iban.slice(0, 4);
-  let rem = 0;
-  for (const ch of moved) {
-    const n = /\d/.test(ch) ? ch : String(ch.charCodeAt(0) - 55);
-    for (const d of n) rem = (rem * 10 + Number(d)) % 97;
-  }
-  return rem === 1;
+  return !want || iban.length === want;
 }
 
 /** Trimmed string, or null when empty / missing. */

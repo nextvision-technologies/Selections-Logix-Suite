@@ -26,6 +26,7 @@ export const T = {
   documents: 'customer_documents',
   receivers: 'receivers',
   pricing: 'pricing',
+  cities: 'cities',
   shipments: 'shipments',
   codTxns: 'cod_transactions',
   deposits: 'rider_deposits',

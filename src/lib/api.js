@@ -215,6 +215,14 @@ export const saveReceiver = (customerId, r) => callApi('receivers.save', {
   address: r.address, landmark: r.landmark || '', city: r.city, zone: r.zone || '',
 }).then((x) => x.id);
 
+// ---------------------------------------------------------------- cities (Cities page)
+/** Cities the Super Admin added, edited or switched off (laid over the network list). Readable without a login. */
+export async function listCities() {
+  try { return await listAll(T.cities); } catch (e) { if (e?.code === 404) return []; throw e; }
+}
+export const saveCity = (row, isNew) => callApi('cities.save', { row, isNew });
+export const resetCity = (name) => callApi('cities.reset', { name });
+
 // ---------------------------------------------------------------- pricing (rate card)
 /** The saved rate card, or null when none has been saved yet (the app then uses its defaults). */
 export async function getPricing() {

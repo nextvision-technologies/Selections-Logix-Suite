@@ -14,7 +14,8 @@ import { FieldError } from '../../components/forms/EntityForm.jsx';
 import { RecordNotFound } from '../../components/layout/Fallbacks.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
-import { CITY_NAMES, CITY_MAP } from '../../data/geo.js';
+import { CITY_MAP } from '../../data/geo.js';
+import CityOptions from '../../components/CityOptions.jsx';
 import { useData } from '../../store/dataStore.js';
 import { formatCnic, fmtCurrency, fmtDate } from '../../utils/format.js';
 import { syncFromDb } from '../../hooks/useDbSync.js';
@@ -330,6 +331,13 @@ function listErrors(errors, prefix = '') {
   });
   return out;
 }
+
+const CitySelect = ({ id, className, ...reg }) => (
+  <select id={id} className={className} {...reg}>
+    <option value="">Select...</option>
+    <CityOptions />
+  </select>
+);
 
 const Select = ({ options, placeholder = 'Select...' }) => ({ id, className, ...reg }) => (
   <select id={id} className={className} {...reg}>
@@ -807,7 +815,7 @@ export function CustomerForm() {
                     )}
                   </div>
                 )}
-                <Field label="City" name="city" register={register} error={errors.city}>{Select({ options: CITY_NAMES })}</Field>
+                <Field label="City" name="city" register={register} error={errors.city}>{CitySelect}</Field>
                 <Field label="Office address" name="office_address" register={register} error={errors.office_address} className="sm:col-span-2" placeholder="Office no., building, street, area, e.g. Office 7, Main Boulevard, Gulberg III" maxLength={250} />
                 <Field label="Branch" name="branch_id" required register={register} error={errors.branch_id}>
                   {(p) => (isAdmin
@@ -877,7 +885,7 @@ export function CustomerForm() {
                       </legend>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Field label="Label" name={`pickups.${i}.label`} register={register} error={err(`pickups.${i}.label`)} placeholder="e.g. Main warehouse" />
-                        <Field label="City" name={`pickups.${i}.city`} required register={register} error={err(`pickups.${i}.city`)}>{Select({ options: CITY_NAMES })}</Field>
+                        <Field label="City" name={`pickups.${i}.city`} required register={register} error={err(`pickups.${i}.city`)}>{CitySelect}</Field>
                         <Field label="Pickup address" name={`pickups.${i}.address`} required register={register} error={err(`pickups.${i}.address`)} className="sm:col-span-2" placeholder="Where the rider collects parcels: shop / warehouse, street, area" maxLength={250} />
                         <Field label="Contact person" name={`pickups.${i}.contact_name`} register={register} error={err(`pickups.${i}.contact_name`)} placeholder="Who hands over parcels (optional)" maxLength={80} />
                         <Field label="Phone #" name={`pickups.${i}.phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.phone`)} />
@@ -888,7 +896,7 @@ export function CustomerForm() {
                         {!same && (
                           <>
                             <Field label="Return address" name={`pickups.${i}.return_address`} required register={register} error={err(`pickups.${i}.return_address`)} className="sm:col-span-2" placeholder="Where returned (RTO) parcels go back to" maxLength={250} />
-                            <Field label="Return city" name={`pickups.${i}.return_city`} required register={register} error={err(`pickups.${i}.return_city`)}>{Select({ options: CITY_NAMES })}</Field>
+                            <Field label="Return city" name={`pickups.${i}.return_city`} required register={register} error={err(`pickups.${i}.return_city`)}>{CitySelect}</Field>
                             <Field label="Return phone #" name={`pickups.${i}.return_phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.return_phone`)} />
                           </>
                         )}
@@ -1117,10 +1125,10 @@ export function CustomerForm() {
                       </select>
                     </label>
                     <label className="text-xs font-semibold text-slate-700">From
-                      <select className="input mt-1" value={calc.from} onChange={(e) => setCalc((c) => ({ ...c, from: e.target.value }))}>{CITY_NAMES.map((x) => <option key={x}>{x}</option>)}</select>
+                      <select className="input mt-1" value={calc.from} onChange={(e) => setCalc((c) => ({ ...c, from: e.target.value }))}><CityOptions /></select>
                     </label>
                     <label className="text-xs font-semibold text-slate-700">To
-                      <select className="input mt-1" value={calc.to} onChange={(e) => setCalc((c) => ({ ...c, to: e.target.value }))}>{CITY_NAMES.map((x) => <option key={x}>{x}</option>)}</select>
+                      <select className="input mt-1" value={calc.to} onChange={(e) => setCalc((c) => ({ ...c, to: e.target.value }))}><CityOptions /></select>
                     </label>
                     <label className="text-xs font-semibold text-slate-700">Service
                       <select className="input mt-1" value={calc.service} onChange={(e) => setCalc((c) => ({ ...c, service: e.target.value }))}>{SERVICES.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</select>

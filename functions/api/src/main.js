@@ -7,6 +7,7 @@ import { ApiError, friendly, loadCaller, sdk } from './context.js';
 import { bootstrap, deleteBranch, saveBranch, savePricing } from './admin.js';
 import { deleteCustomer, deleteDocument, documentLink, registerDocument, saveCustomer, saveReceiver, setCustomerStatus, updateReceiver } from './customers.js';
 import { chat } from './chat.js';
+import { loadCities, resetCity, saveCity } from './cities.js';
 import { createUser, setUserPassword, touchLogin, updateUser } from './users.js';
 import {
   addNote, assignRider, changeStatus, createPayout, createShipment, markPayoutPaid, reconcileDeposit, recordDeposit, setPayoutStatus, track,
@@ -21,6 +22,8 @@ const ACTIONS = {
   'users.set_password': setUserPassword,
   'branches.save': saveBranch,
   'branches.delete': deleteBranch,
+  'cities.save': saveCity,
+  'cities.reset': resetCity,
   'pricing.save': savePricing,
   'customers.save': saveCustomer,
   'customers.set_status': setCustomerStatus,
@@ -46,6 +49,8 @@ export default async ({ req, res, log, error }) => {
   if (req.method !== 'POST') return res.json({ error: 'Method not allowed' }, 405);
   let body;
   try { body = req.bodyJson || JSON.parse(req.bodyText || '{}'); } catch { return res.json({ error: 'Invalid JSON body' }, 400); }
+  // Cities added or edited on the Cities page apply to every action (cached for a minute).
+  await loadCities(sdk(req));
   // Public tracking needs no login; it returns only status, cities and history.
   if (body.action === 'track') {
     try { return res.json(await track(sdk(req), body)); } catch (e) { error(`track: ${e?.message || e}`); return res.json({ error: 'Tracking is not available right now' }, 500); }

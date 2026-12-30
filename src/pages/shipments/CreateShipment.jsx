@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { RETAIL_BOOK, findReceiver, findReceiverByCnic, listReceivers, senderBook } from '../../lib/api.js';
+import CityOptions from '../../components/CityOptions.jsx';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -15,7 +16,7 @@ import { FieldError } from '../../components/forms/EntityForm.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { useData } from '../../store/dataStore.js';
 import { toast } from '../../store/uiStore.js';
-import { CITY_MAP, CITY_NAMES, ZONES } from '../../data/geo.js';
+import { CITY_MAP, ZONES } from '../../data/geo.js';
 import { COURIER_NAMES } from '../../data/config.js';
 import {
   ONLINE_CHANNELS, PACKAGING, PAYMENT_METHODS, PRODUCT_TYPES, SERVICES, UNITS,
@@ -48,7 +49,7 @@ const schema = z.object({
     address: z.string().trim().min(5, 'Complete address is required'),
     landmark: z.string().trim().max(120, 'Keep it under 120 characters'),
     city: z.string().min(1, 'City is required'),
-    zone: z.string().min(1, 'Zone is required'),
+    zone: z.string(), // required only in cities that have delivery zones (see crossRules)
   }),
   productType: z.string().min(1, 'Choose a product type'),
   items: z.array(z.object({
@@ -142,6 +143,7 @@ function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, rena
   if (v.bookingType === 'retail' && v.paymentType !== 'prepaid') add(4, 'paymentType', 'Retail bookings are paid at the counter');
   if (v.receiver.cnic && !CNIC_PATTERN.test(v.receiver.cnic)) add(1, 'receiver.cnic', 'Enter a Pakistani CNIC as 35202-1234567-1 (13 digits)');
   if (v.receiver.zone && !(ZONES[v.receiver.city] || []).some((z) => z.value === v.receiver.zone)) add(1, 'receiver.zone', 'Choose a zone in this city');
+  if (!v.receiver.zone && (ZONES[v.receiver.city] || []).length) add(1, 'receiver.zone', 'Zone is required');
   if (v.receiver.altPhone && phoneKey(v.receiver.altPhone) === phoneKey(v.receiver.phone)) add(1, 'receiver.altPhone', 'Second number must be different from the first');
   // Sender and receiver are different people, so they can never share a number.
   const senderKey = phoneKey(v.sender.phone);
@@ -247,7 +249,7 @@ function SenderForm({ register, errors, phoneHint, suggestions, digits, typed, o
         <Field label="City" name="sender.city" register={register} errors={errors} required>
           <select id="sender.city" className={clsx('input', cityErr && 'input-error')} {...register('sender.city')}>
             <option value="">Select...</option>
-            {CITY_NAMES.map((c) => <option key={c}>{c}</option>)}
+            <CityOptions />
           </select>
         </Field>
         <Field label="Address" name="sender.address" register={register} errors={errors} required placeholder="Pickup address: shop / warehouse, street, area" maxLength={250} className="sm:col-span-2" />
@@ -1036,13 +1038,13 @@ export function CreateShipment() {
                   <Field label="City" name="receiver.city" register={register} errors={errors} required>
                     <select id="receiver.city" className={clsx('input', errors.receiver?.city && 'input-error')} {...register('receiver.city')}>
                       <option value="">Select...</option>
-                      {CITY_NAMES.map((c) => <option key={c}>{c}</option>)}
+                      <CityOptions />
                     </select>
                   </Field>
-                  <Field label="Zone" name="receiver.zone" register={register} errors={errors} required>
+                  <Field label="Zone" name="receiver.zone" register={register} errors={errors} required={zones.length > 0}>
                     {/* Controlled so a zone filled together with its city still shows once the options render. */}
-                    <select id="receiver.zone" disabled={!destCity} className={clsx('input', errors.receiver?.zone && 'input-error')} {...register('receiver.zone')} value={v.receiver.zone}>
-                      <option value="">{destCity ? 'Select...' : 'Choose a city first'}</option>
+                    <select id="receiver.zone" disabled={!destCity || !zones.length} className={clsx('input', errors.receiver?.zone && 'input-error')} {...register('receiver.zone')} value={v.receiver.zone}>
+                      <option value="">{!destCity ? 'Choose a city first' : zones.length ? 'Select...' : 'Whole city'}</option>
                       {zones.map((z) => <option key={z.value} value={z.value}>{z.side} - {z.areas}</option>)}
                     </select>
                   </Field>

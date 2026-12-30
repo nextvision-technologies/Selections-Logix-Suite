@@ -1,8 +1,9 @@
 // Loads the database-backed lists (branches, customer accounts, riders, users) into the
 // operations store after sign-in, so every screen works from the real records.
+import { applyCityRows } from '../data/geo.js';
 import { useCallback, useEffect } from 'react';
 import {
-  getPricing, listBranches, listCodTxns, listCustomers, listDeposits, listPayouts, listProfiles, listRiders, listShipments,
+  getPricing, listBranches, listCities, listCodTxns, listCustomers, listDeposits, listPayouts, listProfiles, listRiders, listShipments,
 } from '../lib/api.js';
 import { useAuth } from '../store/authStore.js';
 import { useData } from '../store/dataStore.js';
@@ -61,10 +62,12 @@ const mapUser = (p) => ({
 const settle = (p) => p.then((data) => ({ data })).catch((error) => ({ error }));
 
 export async function syncFromDb() {
-  const [branches, customers, riders, users, pricing, shipments, codTxns, deposits, payouts] = await Promise.all([
+  const [branches, customers, riders, users, pricing, shipments, codTxns, deposits, payouts, cities] = await Promise.all([
     settle(listBranches()), settle(listCustomers()), settle(listRiders()), settle(listProfiles()), settle(getPricing()),
-    settle(listShipments()), settle(listCodTxns()), settle(listDeposits()), settle(listPayouts()),
+    settle(listShipments()), settle(listCodTxns()), settle(listDeposits()), settle(listPayouts()), settle(listCities()),
   ]);
+  // Cities added / edited on the Cities page, laid over the network list.
+  if (cities.data) applyCityRows(cities.data);
   useData.setState((s) => ({
     branches: branches.data ? branches.data.map(mapBranch) : s.branches,
     merchants: customers.data ? customers.data.map(mapCustomer) : s.merchants,
@@ -77,6 +80,7 @@ export async function syncFromDb() {
     riderDeposits: deposits.data || s.riderDeposits,
     payouts: payouts.data || s.payouts,
     synced: true,
+    citiesVersion: cities.data ? s.citiesVersion + 1 : s.citiesVersion,
   }));
 }
 

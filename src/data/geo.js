@@ -1,22 +1,76 @@
-// Cities and branches. Six branches serve the ten cities the network covers.
+// Cities and branches. The Pakistan cities come from NCL's network list (network.js: 592 cities with
+// their code, reporting city, zone, D-Zone and region); the UAE lanes are added here.
+// The Super Admin can add cities, edit them or switch them off on the Cities page. Those changes live in
+// the "cities" table and are laid over this list with applyCityRows(), in the app and on the server.
+import { NCL_SERVICE_CITIES, NETWORK_ROWS } from './network.js';
 
-export const CITIES = [
-  { name: 'Lahore', code: 'LHE', country: 'PK', region: 'Punjab', branchId: 'LHE', currency: 'PKR' },
-  { name: 'Faisalabad', code: 'FSD', country: 'PK', region: 'Punjab', branchId: 'LHE', currency: 'PKR' },
-  { name: 'Multan', code: 'MUX', country: 'PK', region: 'Punjab', branchId: 'LHE', currency: 'PKR' },
-  { name: 'Karachi', code: 'KHI', country: 'PK', region: 'Sindh', branchId: 'KHI', currency: 'PKR' },
-  { name: 'Quetta', code: 'UET', country: 'PK', region: 'Balochistan', branchId: 'KHI', currency: 'PKR', remote: true },
-  { name: 'Islamabad', code: 'ISB', country: 'PK', region: 'Capital', branchId: 'ISB', currency: 'PKR' },
-  { name: 'Rawalpindi', code: 'RWP', country: 'PK', region: 'Capital', branchId: 'ISB', currency: 'PKR' },
-  { name: 'Peshawar', code: 'PEW', country: 'PK', region: 'KPK', branchId: 'PEW', currency: 'PKR', remote: true },
-  { name: 'Dubai', code: 'DXB', country: 'AE', region: 'UAE', branchId: 'DXB', currency: 'AED' },
-  { name: 'Sharjah', code: 'SHJ', country: 'AE', region: 'UAE', branchId: 'SHJ', currency: 'AED' },
-];
+export { NCL_SERVICE_CITIES };
 
-export const CITY_MAP = Object.fromEntries(CITIES.map((c) => [c.name, c]));
-export const CITY_NAMES = CITIES.map((c) => c.name);
-// Provinces / states in delivery order; a custom customer plan prices each one.
-export const REGIONS = [...new Set(CITIES.map((c) => c.region))];
+// Cities that carry a remote-area charge (unchanged from before the network list).
+const REMOTE = new Set(['Quetta', 'Peshawar']);
+
+export const PROVINCES = ['Punjab', 'Sindh', 'KPK', 'Balochistan', 'Capital', 'AJK', 'Gilgit-Baltistan', 'UAE'];
+export const REPORTING_CITIES = ['Lahore', 'Gujranwala', 'Faisalabad', 'Multan', 'Islamabad', 'Peshawar', 'Karachi', 'Hyderabad', 'Sukkur', 'Quetta', 'Dubai', 'Sharjah'];
+export const NETWORK_ZONES = ['Lahore', 'Multan', 'Rawalpindi', 'Karachi', 'Dubai'];
+export const D_ZONES = ['Punjab Central', 'Punjab South', 'North', 'KPK', 'South', 'UAE'];
+export const AREAS = ['North', 'South', 'UAE'];
+
+const BASE_CITIES = [
+  ...NETWORK_ROWS.map(([name, code, reportingCity, hub, dZone, area, region, branchId]) => ({
+    name, code, country: 'PK', region, branchId, currency: 'PKR', reportingCity, hub, dZone, area, remote: REMOTE.has(name),
+  })),
+  { name: 'Dubai', code: 'DXB', country: 'AE', region: 'UAE', branchId: 'DXB', currency: 'AED', reportingCity: 'Dubai', hub: 'Dubai', dZone: 'UAE', area: 'UAE', remote: false },
+  { name: 'Sharjah', code: 'SHJ', country: 'AE', region: 'UAE', branchId: 'SHJ', currency: 'AED', reportingCity: 'Sharjah', hub: 'Dubai', dZone: 'UAE', area: 'UAE', remote: false },
+].map((c) => ({ ...c, active: true, source: 'list' }));
+
+// Live collections, rebuilt in place by applyCityRows() so every import sees the same lists.
+/** Every city, including switched-off ones (Cities page). */
+export const ALL_CITIES = [];
+/** Cities that can be booked to and from. */
+export const CITIES = [];
+/** Every city by name (switched-off ones too, so older shipments still resolve). */
+export const CITY_MAP = {};
+export const CITY_NAMES = [];
+/** Provinces / states in a fixed order; a custom customer plan can price each one. */
+export const REGIONS = [];
+/** City names grouped by province, for <optgroup> lists: [[province, [names...]], ...]. */
+export const CITY_GROUPS = [];
+// eslint-disable-next-line import/no-mutable-exports
+export let PK_CITY_COUNT = 0;
+
+/** A row of the cities table -> a city. */
+export const cityFromRow = (r) => {
+  const uae = r.province === 'UAE';
+  return {
+    name: r.name, code: r.code, country: uae ? 'AE' : 'PK', region: r.province, branchId: r.branch_id, currency: uae ? 'AED' : 'PKR',
+    reportingCity: r.reporting_city, hub: r.hub, dZone: r.d_zone, area: r.area, remote: !!r.remote, active: r.active !== false,
+  };
+};
+
+const fill = (arr, items) => { arr.length = 0; arr.push(...items); };
+
+/** Lays the cities table (added / edited / switched-off cities) over the network list. */
+export function applyCityRows(rows = []) {
+  const byName = new Map(BASE_CITIES.map((c) => [c.name.toLowerCase(), c]));
+  const all = [...BASE_CITIES];
+  for (const r of rows) {
+    if (!r?.name) continue;
+    const c = cityFromRow(r);
+    const base = byName.get(c.name.toLowerCase());
+    if (base) all[all.indexOf(base)] = { ...base, ...c, name: base.name, source: 'edited' };
+    else all.push({ ...c, source: 'added' });
+  }
+  all.sort((x, y) => (x.country === y.country ? x.name.localeCompare(y.name) : x.country === 'PK' ? -1 : 1));
+  fill(ALL_CITIES, all);
+  fill(CITIES, all.filter((c) => c.active));
+  Object.keys(CITY_MAP).forEach((k) => delete CITY_MAP[k]);
+  all.forEach((c) => { CITY_MAP[c.name] = c; });
+  fill(CITY_NAMES, CITIES.map((c) => c.name));
+  fill(REGIONS, PROVINCES.filter((p) => CITIES.some((c) => c.region === p)));
+  fill(CITY_GROUPS, REGIONS.map((r) => [r, CITIES.filter((c) => c.region === r).map((c) => c.name)]));
+  PK_CITY_COUNT = CITIES.filter((c) => c.country === 'PK').length;
+}
+applyCityRows();
 
 // Delivery zones per city (dummy). Names match rider zones ("Lahore North") so a parcel can be routed to a rider.
 const zone = (city, side, areas) => ({ value: `${city} ${side}`, side, areas });

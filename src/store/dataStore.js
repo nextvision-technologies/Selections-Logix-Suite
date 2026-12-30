@@ -34,6 +34,7 @@ export const useData = create(
       ...seed(),
       // False until the first load from the database after sign-in finishes; screens show a loader meanwhile.
       synced: false,
+      citiesVersion: 0, // bumps when the cities table is applied (Cities page)
 
       // ---- generic CRUD ----
       addItem: (col, item, entity, detail) => set((s) => ({

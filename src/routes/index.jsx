@@ -4,7 +4,7 @@
 import { lazy } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import {
-  Banknote, Bell, Bike, Building2, Contact, FileCog, FileSpreadsheet, HandCoins, History, LayoutDashboard, PackagePlus, PackageSearch, Plug, Printer, Scale, ScanLine, Settings, ShieldAlert, Store, Tags, Truck, Users, Wallet, Waypoints,
+  Banknote, Bell, Bike, Building2, Contact, MapPin, FileCog, FileSpreadsheet, HandCoins, History, LayoutDashboard, PackagePlus, PackageSearch, Plug, Printer, Scale, ScanLine, Settings, ShieldAlert, Store, Tags, Truck, Users, Wallet, Waypoints,
 } from 'lucide-react';
 import { useAuth } from '../store/authStore.js';
 import { useCan } from '../hooks/useApp.js';
@@ -62,6 +62,7 @@ export const routeTable = [
   { path: '/accounts/receivers', element: named(() => import('../pages/accounts/Receivers.jsx'), 'ReceiverList'), module: 'customers', roles: CUSTOMER_EDITORS, nav: { group: 'Network', label: 'Receivers', icon: Contact }, title: 'Receivers' },
   { path: '/customers', element: named(cust, 'CustomerList'), module: 'customers', title: 'Customers' },
   { path: '/customers/:id', element: named(cust, 'CustomerDetail'), module: 'customers' },
+  { path: '/network/cities', element: named(() => import('../pages/accounts/Cities.jsx'), 'CityList'), module: 'branches', roles: ['super_admin', 'branch_manager', 'accountant', 'warehouse'], nav: { group: 'Network', label: 'Cities', icon: MapPin }, title: 'Cities' },
   { path: '/riders', element: named(rider, 'RiderList'), module: 'riders', nav: { group: 'Network', label: 'Riders', icon: Bike } },
   { path: '/riders/dispatch', element: named(rider, 'DispatchBoard'), module: 'riders', nav: { group: 'Network', label: 'Dispatch Board', icon: Waypoints }, title: 'Dispatch Board' },
   { path: '/riders/:id', element: named(rider, 'RiderDetail'), module: 'riders' },

@@ -11,6 +11,7 @@ import { useData } from '../../store/dataStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
 import { useLookups } from '../../hooks/useApp.js';
 import { CITIES, CITY_NAMES } from '../../data/geo.js';
+import CityOptions from '../../components/CityOptions.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { savePricing } from '../../lib/api.js';
 import { quote, serviceLabel, SERVICES } from '../../utils/pricing.js';
@@ -100,8 +101,8 @@ function Calculator() {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <div className="grid grid-cols-2 gap-3">
-        <div><label htmlFor="co" className="label">From</label><select id="co" className="input" value={f.originCity} onChange={set('originCity')}>{CITY_NAMES.map((c) => <option key={c}>{c}</option>)}</select></div>
-        <div><label htmlFor="cd" className="label">To</label><select id="cd" className="input" value={f.destCity} onChange={set('destCity')}>{CITY_NAMES.map((c) => <option key={c}>{c}</option>)}</select></div>
+        <div><label htmlFor="co" className="label">From</label><select id="co" className="input" value={f.originCity} onChange={set('originCity')}><CityOptions /></select></div>
+        <div><label htmlFor="cd" className="label">To</label><select id="cd" className="input" value={f.destCity} onChange={set('destCity')}><CityOptions /></select></div>
         <div><label htmlFor="cs" className="label">Service</label><select id="cs" className="input" value={f.service} onChange={set('service')}>{SERVICES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}</select></div>
         <div><label htmlFor="cw" className="label">Weight (kg)</label><input id="cw" type="number" min="0" step="0.1" className="input" value={f.weight} onChange={set('weight')} /></div>
         <div><label htmlFor="cc" className="label">COD (PKR)</label><input id="cc" type="number" min="0" className="input" value={f.cod} onChange={set('cod')} /></div>
