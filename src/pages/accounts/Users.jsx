@@ -1,6 +1,6 @@
 // Users & Roles backed by the database. Only the Super Admin creates logins (through the
 // admin-users Edge Function). The form changes with the role:
-//   staff roles  -> employee code, designation, joining date, shift, salary, emergency contact
+//   staff roles  -> employee code only; the details come from the record on the Employees page
 //   rider        -> city, zone, vehicle, plate, licence and expiry, emergency contact
 //   merchant     -> picks the customer account the login belongs to
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -25,14 +25,13 @@ import {
 } from '../../utils/validation.js';
 import { syncFromDb } from '../../hooks/useDbSync.js';
 import {
-  SHIFTS, VEHICLE_TYPES, createUser, listBranches, listCustomersWithoutLogin, listUsers, setUserPassword, updateUser,
+  SHIFTS, VEHICLE_TYPES, createUser, listBranches, listCustomersWithoutLogin, listEmployees, listUsers, setUserPassword, updateUser,
 } from '../../lib/api.js';
 
 const ROLE_ICONS = { super_admin: Crown, branch_manager: Building2, accountant: Calculator, warehouse: Warehouse, rider: Bike, merchant: Store };
 const ROLE_OPTIONS = Object.entries(ROLE_LABELS).map(([value, label]) => ({ value, label }));
 const STAFF_ROLES = ['super_admin', 'branch_manager', 'accountant', 'warehouse'];
 const BRANCH_REQUIRED = ['branch_manager', 'warehouse', 'rider'];
-const DEPARTMENT = { super_admin: 'Management', branch_manager: 'Operations', accountant: 'Finance', warehouse: 'Warehouse' };
 
 const one = (x) => (Array.isArray(x) ? x[0] : x) || null;
 
@@ -128,7 +127,23 @@ const Section = ({ title, children }) => (
   </fieldset>
 );
 
-function UserDrawer({ open, onClose, editing, branches, onSaved }) {
+/** Read-only details of the employee record a staff login is made from. */
+function EmployeeSummary({ employee, branches }) {
+  const rows = [
+    ['Name', employee.full_name], ['Phone', employee.phone], ['CNIC', employee.cnic],
+    ['Branch', branches.find((b) => b.id === employee.branch_id)?.name || employee.branch_id],
+    ['Designation', employee.designation], ['Department', employee.department],
+  ];
+  return (
+    <dl className="grid gap-3 rounded-lg bg-surface p-3 text-sm sm:col-span-2 sm:grid-cols-2">
+      {rows.map(([label, value]) => (
+        <div key={label}><dt className="text-xs text-ink-muted">{label}</dt><dd className="font-medium">{value || '-'}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
+function UserDrawer({ open, onClose, editing, branches, employees, onSaved }) {
   const isEdit = Boolean(editing?.id);
   const [customers, setCustomers] = useState([]);
   const { register, handleSubmit, watch, reset, setValue, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema), mode: 'onTouched', defaultValues: BLANK });
@@ -143,6 +158,23 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
   const city = watch('city');
   const customerId = watch('customer_id');
   const zones = ZONES[city] || [];
+  const isStaff = STAFF_ROLES.includes(role);
+
+  // A staff login made from an employee record is edited on the Employees page; only its status is here.
+  const linked = isEdit ? employees.find((e) => e.profile_id === editing.id) : null;
+  // New staff login: the employee code finds the record and fills the rest.
+  const byCode = !isEdit && (!role || isStaff);
+  const code = (watch('employee_code') || '').trim().toUpperCase();
+  const employee = byCode && code ? employees.find((e) => e.employee_code === code) : null;
+  let codeProblem = '';
+  if (byCode && code && !employee) codeProblem = 'No employee has this code.';
+  else if (employee?.login) codeProblem = `${employee.full_name} already has a login (${ROLE_LABELS[employee.login.role]}).`;
+  else if (employee && BRANCH_REQUIRED.includes(role) && !employee.branch_id) codeProblem = 'This role needs a branch. Set one on the employee record first.';
+
+  useEffect(() => {
+    if (isEdit) return;
+    for (const k of ['full_name', 'phone', 'email', 'cnic', 'address', 'branch_id']) setValue(k, s(employee?.[k]), { shouldValidate: Boolean(employee?.[k]) });
+  }, [employee?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Picking a customer account fills the login from what is saved on that account, and checks
   // it straight away so an old value that breaks today's rules (e.g. a bad phone) shows up now.
@@ -159,8 +191,6 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
     setValue('branch_id', c.branch_id || '', opts);
   }, [customerId, customers.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { if (!isEdit && STAFF_ROLES.includes(role) && !watch('department')) setValue('department', DEPARTMENT[role]); }, [role]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const onSubmit = async (v) => {
     const staff = STAFF_ROLES.includes(v.role) ? {
       employee_code: v.employee_code, designation: v.designation, department: v.department, joining_date: v.joining_date, shift: v.shift, salary: v.salary,
@@ -172,11 +202,15 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
     } : undefined;
     const base = { full_name: v.full_name, phone: v.phone, cnic: v.cnic, address: v.address, branch_id: v.branch_id || null, staff, rider };
     try {
-      if (isEdit) {
+      if (linked) {
+        await updateUser(editing.id, { status: v.status });
+        toast.success('User updated');
+      } else if (isEdit) {
         await updateUser(editing.id, { ...base, status: v.status });
         toast.success('User updated');
       } else {
-        await createUser({ ...base, role: v.role, email: v.email, password: v.password, customer_id: v.customer_id || undefined });
+        const details = employee ? { employee_id: employee.id } : { ...base, customer_id: v.customer_id || undefined };
+        await createUser({ ...details, role: v.role, email: v.email, password: v.password });
         toast.success(`${ROLE_LABELS[v.role]} account created for ${v.full_name}`);
       }
       onSaved();
@@ -187,7 +221,12 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
   };
 
   const p = { register, errors };
-  const isStaff = STAFF_ROLES.includes(role);
+  const loginFields = (
+    <>
+      <F label="Login email" name="email" type="email" required autoComplete="off" maxLength={254} placeholder="name@company.com" {...p} />
+      <F label="Temporary password" name="password" type="password" required autoComplete="new-password" maxLength={72} placeholder="8+ characters, a letter and a number" {...p} />
+    </>
+  );
 
   return (
     <Drawer
@@ -198,13 +237,28 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
       footer={(
         <>
           <button type="button" className="btn-outline" onClick={onClose}>Cancel</button>
-          <button type="submit" form="user-form" className="btn-primary" disabled={isSubmitting || !role}>
+          <button type="submit" form="user-form" className="btn-primary" disabled={isSubmitting || !role || (byCode && (!employee || Boolean(codeProblem)))}>
             {isSubmitting && <Loader2 size={16} className="animate-spin" aria-hidden />} {isEdit ? 'Save changes' : 'Create user'}
           </button>
         </>
       )}
     >
       <form id="user-form" onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
+        {byCode && (
+          <Section title="Employee">
+            <F label="Employee code" name="employee_code" required className="sm:col-span-2" placeholder="e.g. EMP-0012" maxLength={20} autoComplete="off" list="uf-employee-codes" format={(x) => x.toUpperCase()} {...p} />
+            <datalist id="uf-employee-codes">
+              {employees.filter((e) => !e.login).map((e) => <option key={e.id} value={e.employee_code}>{e.full_name}</option>)}
+            </datalist>
+            {codeProblem && <div className="sm:col-span-2"><FieldError message={codeProblem} /></div>}
+            {employee && <EmployeeSummary employee={employee} branches={branches} />}
+            <p className="text-xs text-ink-muted sm:col-span-2">
+              Details come from the <Link to="/admin/employees" className="font-medium text-ink underline" onClick={onClose}>Employees page</Link>. Add or correct them there.
+              {!role && ' For a rider or merchant, skip the code and choose the role.'}
+            </p>
+          </Section>
+        )}
+
         {!isEdit && (
           <div>
             <p className="label">Role <span className="text-danger">*</span></p>
@@ -241,12 +295,25 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
           </Section>
         )}
 
-        {role && (
+        {byCode && role && <Section title="Login">{loginFields}</Section>}
+
+        {linked && (
+          <Section title="Employee">
+            <EmployeeSummary employee={linked} branches={branches} />
+            <p className="text-xs text-ink-muted sm:col-span-2">
+              Change these details on the <Link to="/admin/employees" className="font-medium text-ink underline" onClick={onClose}>Employees page</Link>; the login is updated with them.
+            </p>
+            <F label="Status" name="status" {...p}>
+              <option>Active</option><option>Inactive</option>
+            </F>
+          </Section>
+        )}
+
+        {role && !byCode && !linked && (
           <Section title="Login & personal details">
             <F label="Full name" name="full_name" required maxLength={80} placeholder="e.g. Bilal Ahmed" {...p} />
             <F label="Phone #" name="phone" required {...phoneInputProps} format={cleanPhoneInput} {...p} />
-            {!isEdit && <F label="Login email" name="email" type="email" required autoComplete="off" maxLength={254} placeholder="name@company.com" {...p} />}
-            {!isEdit && <F label="Temporary password" name="password" type="password" required autoComplete="new-password" maxLength={72} placeholder="8+ characters, a letter and a number" {...p} />}
+            {!isEdit && loginFields}
             <F label="CNIC" name="cnic" placeholder="35202-1234567-1" inputMode="numeric" maxLength={15} format={formatCnic} {...p} />
             {role !== 'super_admin' && (
               <F label="Branch" name="branch_id" required={BRANCH_REQUIRED.includes(role)} {...p}>
@@ -263,7 +330,8 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
           </Section>
         )}
 
-        {isStaff && (
+        {/* Only for staff logins made before employee records existed. */}
+        {isStaff && isEdit && !linked && (
           <Section title="Employment">
             <F label="Employee code" name="employee_code" placeholder="e.g. EMP-0012" maxLength={20} format={(x) => x.toUpperCase()} {...p} />
             <F label="Designation" name="designation" placeholder={role === 'warehouse' ? 'e.g. Warehouse Supervisor' : role === 'accountant' ? 'e.g. Senior Accountant' : 'e.g. Branch Manager'} {...p} />
@@ -285,14 +353,13 @@ function UserDrawer({ open, onClose, editing, branches, onSaved }) {
           </Section>
         )}
 
-        {(isStaff || role === 'rider') && (
+        {((isStaff && isEdit && !linked) || role === 'rider') && (
           <Section title="Emergency contact">
             <F label="Name" name="emergency_contact_name" maxLength={80} placeholder="e.g. father / spouse name" {...p} />
             <F label="Phone #" name="emergency_contact_phone" {...phoneInputProps} format={cleanPhoneInput} {...p} />
           </Section>
         )}
 
-        {!role && <p className="text-sm text-ink-muted">Choose a role to see its form.</p>}
       </form>
     </Drawer>
   );
@@ -305,11 +372,12 @@ export function UsersAdmin() {
   const [tab, setTab] = useState('users');
   const [users, setUsers] = useState(null);
   const [branches, setBranches] = useState([]);
+  const [employees, setEmployees] = useState([]);
   const [editing, setEditing] = useState(null); // null closed, {} new, {role} new with role, user to edit
   const [pwFor, setPwFor] = useState(null);
 
-  const load = useCallback(() => Promise.all([listUsers(), listBranches()])
-    .then(([u, b]) => { setUsers(u); setBranches(b); })
+  const load = useCallback(() => Promise.all([listUsers(), listBranches(), listEmployees().catch((e) => { toast.error(`Employees: ${e.message}`); return []; })])
+    .then(([u, b, e]) => { setBranches(b); setEmployees(e); setUsers(u); })
     .catch((e) => { toast.error(e.message); setUsers([]); }), []);
   useEffect(() => { load(); }, [load]);
 
@@ -379,7 +447,7 @@ export function UsersAdmin() {
       )}
       {tab === 'roles' && <PermissionMatrix />}
 
-      <UserDrawer open={editing !== null} editing={editing} branches={branches} onClose={() => setEditing(null)} onSaved={() => { load(); syncFromDb().catch(() => {}); }} />
+      <UserDrawer open={editing !== null} editing={editing} branches={branches} employees={employees} onClose={() => setEditing(null)} onSaved={() => { load(); syncFromDb().catch(() => {}); }} />
 
       <FormModal
         open={!!pwFor}

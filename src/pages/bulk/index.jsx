@@ -32,6 +32,8 @@ const warn = (warning) => ({ warning });
 // Payment types a bulk file can use. Debit is paid at the counter at booking, so it stays single.
 const BULK_TERMS = ['cod', 'topay', 'credit'];
 const SERVICE_VALUES = SERVICES.map((s) => s.value);
+// The file may say "standard", the name on screen; it is stored as economy.
+const serviceOf = (v) => { const s = str(v).toLowerCase(); return s === 'standard' ? 'economy' : s; };
 
 const zoneFor = (city, value) => {
   const v = str(value).toLowerCase();
@@ -81,7 +83,7 @@ const KINDS = {
       { key: 'unit_price', label: 'Unit price', check: (v) => (!str(v) || num(v) >= 0 ? null : err('0 or more')) },
       { key: 'weight_kg', label: 'Weight', required: true, check: (v) => { const n = num(v); if (!(n > 0)) return err('Weight must be above 0'); if (n > 1000) return err('Above 1000 kg: book as Cargo'); return n > 30 ? warn('Over 30 kg: check the weight') : null; } },
       { key: 'pieces', label: 'Pieces', check: (v) => (!str(v) || (Number.isInteger(num(v)) && num(v) >= 1 && num(v) <= 50) ? null : err('1 to 50')) },
-      { key: 'service', label: 'Service', check: (v) => (!str(v) || SERVICE_VALUES.includes(str(v).toLowerCase()) ? null : err(`Use one of: ${SERVICE_VALUES.join(', ')}`)) },
+      { key: 'service', label: 'Service', check: (v) => (!str(v) || SERVICE_VALUES.includes(serviceOf(v)) ? null : err(`Use one of: ${SERVICE_VALUES.map((x) => (x === 'economy' ? 'standard' : x)).join(', ')}`)) },
       {
         key: 'payment_type', label: 'Payment', required: true,
         check: (v, row, ctx) => {
@@ -118,7 +120,7 @@ const KINDS = {
         productType: productTypeFor(row.product_type)?.value || 'parcel',
         items: [{ name: str(row.item_name), sku: '', qty, unit: 'Pcs', value: price, hsCode: '' }],
         pieces: num(row.pieces) || 1, weight: num(row.weight_kg), length: 0, width: 0, height: 0, declaredValue: qty * price, packaging: 'none',
-        service: crossBorder ? 'international' : planService || str(row.service).toLowerCase() || 'next-day',
+        service: crossBorder ? 'international' : planService || serviceOf(row.service) || 'next-day',
         courier: 'NCL', paymentType: rule.paymentType, cod: rule.paymentType === 'cod' ? num(row.cod_amount) : 0,
         insurance: false, notes: str(row.notes) || 'Bulk import',
         payment: rule.method ? { method: rule.method, channel: '', reference: '', received: 0, change: 0 } : null,
@@ -149,7 +151,7 @@ const KINDS = {
       },
       { key: 'note', label: 'Note', check: (v) => (str(v).length <= 300 ? null : err('At most 300 characters')) },
     ],
-    sample: [{ awb: 'SLX100001', status: 'Picked Up', note: 'Collected from merchant' }],
+    sample: [{ awb: 'NCL-LHE-311226-0001', status: 'Picked Up', note: 'Collected from merchant' }],
     run: async (row, ctx) => {
       const s = ctx.byAwb[str(row.awb).toUpperCase()];
       const status = SHIPMENT_STATUSES.find((x) => x.toLowerCase() === str(row.status).toLowerCase());
@@ -204,7 +206,7 @@ const KINDS = {
     template: 'bulk-rate-card-template',
     columns: [
       { key: 'zone', label: 'Zone', required: true, check: (v) => (['A', 'B', 'C', 'X'].includes(str(v).toUpperCase()) ? null : err('Use A, B, C or X')) },
-      ...[['same_day', 'Same day'], ['next_day', 'Next day'], ['economy', 'Economy'], ['international', 'International']].map(([key, label]) => (
+      ...[['same_day', 'Same day'], ['next_day', 'Next day'], ['economy', 'Standard'], ['international', 'International']].map(([key, label]) => (
         { key, label, required: true, check: (v) => (num(v) >= 0 ? null : err('0 or more')) }
       )),
     ],

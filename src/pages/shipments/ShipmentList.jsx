@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { FileSpreadsheet, PackagePlus, Printer, Truck, XCircle, RefreshCw } from 'lucide-react';
 import DataTable from '../../components/tables/DataTable.jsx';
 import { Modal, PageHeader } from '../../components/ui/index.jsx';
-import { PrintPreview, ShippingLabel } from '../../components/print/index.jsx';
+import { PrintPreview, ShippingLabel, isLandscapeLabel } from '../../components/print/index.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { useData } from '../../store/dataStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
@@ -99,10 +99,11 @@ export function LabelPrintModal({ open, onClose, rows }) {
       title={`Print ${rows.length} label(s)`}
       filename={rows.length === 1 ? `label-${rows[0].awb}` : `labels-${rows.length}`}
       size={size}
+      landscape={isLandscapeLabel(size)}
       onPrint={() => logPrint('Shipping Label', [...new Set(rows.map((r) => r.awb))], size)}
       extraActions={(
         <select aria-label="Label size" className="input me-auto !w-auto" value={size} onChange={(e) => setSize(e.target.value)}>
-          <option value="4x6">4x6 Thermal</option><option value="a5">A5</option><option value="a4">A4</option>
+          <option value="a5">A5 landscape</option><option value="4x6">4x6 Thermal</option><option value="a4">A4</option>
         </select>
       )}
     >

@@ -11,10 +11,39 @@ import { PrintPreview, Sheet } from '../../components/print/index.jsx';
 import { useData } from '../../store/dataStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
 import { useBranchFilter, useLookups, useMoney } from '../../hooks/useApp.js';
-import { agingBuckets, shipmentKpis } from '../../data/helpers.js';
+import { agingBuckets, codPayee, shipmentKpis, walkInAccounts } from '../../data/helpers.js';
 import { fmtCurrency, fmtDate, fmtDateTime, groupBy, sum, toPKR } from '../../utils/format.js';
 
+/** id -> the customer account or walk-in sender, and its display name. */
+function usePayee() {
+  const { merchants, codTransactions, shipments } = useData();
+  const payee = (id) => codPayee(id, merchants, codTransactions, shipments);
+  const payeeName = (id) => { const p = payee(id); return p ? `${p.name}${p.walkIn ? ` (walk-in, ${p.phone})` : ''}` : '-'; };
+  const accounts = (payout) => (payee(payout?.merchantId)?.walkIn ? walkInAccounts(payout, codTransactions, shipments) : []);
+  return { payee, payeeName, accounts };
+}
+
+/** Where a walk-in sender's COD is sent. */
+function WalkInAccounts({ accounts }) {
+  if (!accounts.length) return null;
+  return (
+    <div className="my-3 space-y-2 rounded-lg bg-surface p-3 text-sm">
+      <p className="font-semibold">Send to</p>
+      {accounts.length > 1 && <p className="font-medium text-danger">This sender gave different accounts. Confirm with them before paying.</p>}
+      {accounts.map((a) => (
+        <div key={a.iban}>
+          <p className="font-medium">{a.accountTitle}</p>
+          <p>{a.bankName}</p>
+          <p className="break-all font-mono text-xs">{a.iban}</p>
+          {accounts.length > 1 && <p className="text-xs text-ink-muted">Parcels: {a.awbs.join(', ')}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CodDashboard() {
+  const { payeeName } = usePayee();
   const { money, compact } = useMoney();
   const lookups = useLookups();
   const { shipments, codTransactions } = useData();
@@ -56,7 +85,7 @@ export function CodDashboard() {
         columns={[
           { key: 'id', header: 'Txn' },
           { key: 'awb', header: 'AWB', render: (t) => <Link className="link" to={`/shipments/${t.shipmentId}`}>{t.awb}</Link>, value: (t) => t.awb },
-          { key: 'merchant', header: 'Merchant', value: (t) => lookups.merchantName(t.merchantId) },
+          { key: 'merchant', header: 'Merchant', value: (t) => payeeName(t.merchantId) },
           { key: 'rider', header: 'Rider', value: (t) => lookups.riderName(t.riderId) },
           { key: 'branch', header: 'Branch', value: (t) => lookups.branchName(t.branchId) },
           { key: 'amount', header: 'Amount', align: 'right', value: (t) => toPKR(t.amount, t.currency), render: (t) => money(t.amount, t.currency), exportValue: (t) => `${t.currency} ${t.amount}` },
@@ -148,7 +177,7 @@ export function Reconciliation() {
   );
 }
 
-function PayoutStatement({ payout: p, merchant, txns }) {
+function PayoutStatement({ payout: p, merchant, accounts = [], txns }) {
   return (
     <Sheet size="a4" autoHeight className="p-8 text-sm">
       <div className="mb-5 flex justify-between border-b-2 border-[#FACC15] pb-3">
@@ -156,7 +185,8 @@ function PayoutStatement({ payout: p, merchant, txns }) {
         <div className="text-end"><p className="font-bold">{p.id}</p><p className="text-xs text-gray-500">{fmtDate(p.createdAt)}</p></div>
       </div>
       <p className="font-semibold">{merchant?.name}</p>
-      <p className="mb-4 text-xs text-gray-600">{merchant?.bank} - {merchant?.iban}</p>
+      <p className="mb-4 text-xs text-gray-600">{merchant?.walkIn ? `Walk-in sender, ${merchant.phone}${merchant.cnic ? `, CNIC ${merchant.cnic}` : ''}` : `${merchant?.bank} - ${merchant?.iban}`}</p>
+      {accounts.map((a) => <p key={a.iban} className="mb-4 text-xs text-gray-600">{a.accountTitle}, {a.bankName} - {a.iban}</p>)}
       <table className="mb-4 w-full border-collapse text-xs">
         <thead><tr className="bg-gray-100">{['Txn', 'AWB', 'Currency', 'COD'].map((h) => <th key={h} className="border border-gray-200 p-1.5 text-start">{h}</th>)}</tr></thead>
         <tbody>{txns.map((t) => <tr key={t.id}><td className="border border-gray-200 p-1.5">{t.id}</td><td className="border border-gray-200 p-1.5">{t.awb}</td><td className="border border-gray-200 p-1.5">{t.currency}</td><td className="border border-gray-200 p-1.5">{t.amount.toLocaleString('en-US')}</td></tr>)}</tbody>
@@ -175,6 +205,7 @@ function PayoutStatement({ payout: p, merchant, txns }) {
 }
 
 export function PayoutManagement() {
+  const { payee, payeeName, accounts } = usePayee();
   const { money, compact } = useMoney();
   const lookups = useLookups();
   const store = useData();
@@ -209,7 +240,7 @@ export function PayoutManagement() {
     <div>
       <PageHeader title="Merchant Payouts" subtitle="Net payout = gross COD, less shipping, COD fee and return charges." actions={<button type="button" className="btn-primary" onClick={() => setCreating(true)} disabled={!dueByMerchant.length}><Plus size={16} aria-hidden /> Create payouts ({dueByMerchant.length})</button>} />
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="Ready to batch" value={compact(sum(due, (t) => toPKR(t.amount, t.currency)))} hint={`${dueByMerchant.length} merchants`} icon={Banknote} />
+        <StatCard label="Ready to batch" value={compact(sum(due, (t) => toPKR(t.amount, t.currency)))} hint={`${dueByMerchant.length} merchants / walk-in senders`} icon={Banknote} />
         <StatCard label="Pending approval" value={count('Pending')} icon={Hourglass} />
         <StatCard label="Approved, unpaid" value={count('Approved')} icon={ThumbsUp} />
         <StatCard label="Paid" value={compact(sum(payouts.filter((p) => p.status === 'Paid'), (p) => p.net))} hint={`${count('Paid')} payouts`} icon={HandCoins} />
@@ -223,7 +254,7 @@ export function PayoutManagement() {
         columns={[
           { key: 'id', header: 'Payout' },
           { key: 'batch', header: 'Batch' },
-          { key: 'merchant', header: 'Merchant', value: (p) => lookups.merchantName(p.merchantId) },
+          { key: 'merchant', header: 'Merchant', value: (p) => payeeName(p.merchantId) },
           { key: 'shipments', header: 'Parcels', align: 'right' },
           { key: 'gross', header: 'Gross', align: 'right', render: (p) => money(p.gross) },
           { key: 'ded', header: 'Deductions', align: 'right', value: (p) => p.shipping + p.codFee + p.returns + (p.wht || 0), render: (p) => money(p.shipping + p.codFee + p.returns + (p.wht || 0)) },
@@ -236,11 +267,13 @@ export function PayoutManagement() {
       {openP && (
         <Drawer open onClose={() => setOpen(null)} title={`Payout ${openP.id}`} footer={actions(openP)}>
           <dl className="mb-4 grid grid-cols-2 gap-3">
-            <KV label="Merchant">{lookups.merchantName(openP.merchantId)}</KV>
+            <KV label="Merchant">{payeeName(openP.merchantId)}</KV>
+            {payee(openP.merchantId)?.walkIn && <KV label="Sender CNIC">{payee(openP.merchantId).cnic || '-'}</KV>}
             <KV label="Status"><StatusBadge status={openP.status} /></KV>
             <KV label="Batch">{openP.batch}</KV>
             <KV label="Reference">{openP.reference}</KV>
           </dl>
+          <WalkInAccounts accounts={accounts(openP)} />
           {[['Gross COD', openP.gross], ['Shipping', -openP.shipping], ['COD fee', -openP.codFee], ['Returns', -openP.returns], ...(openP.wht ? [['Withholding tax', -openP.wht]] : [])].map(([l, v]) => <div key={l} className="flex justify-between py-1 text-sm"><span className="text-ink-muted">{l}</span><span className="tabular-nums">{money(v)}</span></div>)}
           <div className="mt-1 flex justify-between border-t border-line pt-2 font-bold"><span>Net</span><span>{money(openP.net)}</span></div>
           <p className="label mt-4">Parcels</p>
@@ -255,6 +288,7 @@ export function PayoutManagement() {
         title={`Mark ${paying?.id} paid`}
         submitLabel="Mark paid"
         fields={[{ name: 'reference', label: 'Bank reference', required: true, full: true }]}
+        extra={<WalkInAccounts accounts={accounts(paying)} />}
         onSubmit={async ({ reference }) => {
           try { await markPayoutPaid(paying.id, reference); toast.success('Payout marked paid'); setPaying(null); } catch (e) { toast.error(e.message); }
         }}
@@ -279,12 +313,12 @@ export function PayoutManagement() {
       >
         <p className="mb-2 text-sm text-ink-muted">Reconciled COD not yet in any payout:</p>
         <ul className="divide-y divide-line rounded-lg border border-line">
-          {dueByMerchant.map((d) => <li key={d.merchantId} className="flex justify-between px-3 py-2 text-sm"><span>{lookups.merchantName(d.merchantId)} <span className="text-xs text-ink-muted">({d.count})</span></span><b>{money(d.amount)}</b></li>)}
+          {dueByMerchant.map((d) => <li key={d.merchantId} className="flex justify-between px-3 py-2 text-sm"><span>{payeeName(d.merchantId)} <span className="text-xs text-ink-muted">({d.count})</span></span><b>{money(d.amount)}</b></li>)}
         </ul>
       </Modal>
       {statement && (
         <PrintPreview open onClose={() => setStatement(null)} title={`Statement ${statement.id}`} filename={`statement-${statement.id}`} onPrint={() => logPrint('Payout Statement', [statement.id], 'a4')}>
-          <PayoutStatement payout={statement} merchant={lookups.merchant(statement.merchantId)} txns={statementTxns(statement)} />
+          <PayoutStatement payout={statement} merchant={payee(statement.merchantId)} accounts={accounts(statement)} txns={statementTxns(statement)} />
         </PrintPreview>
       )}
     </div>

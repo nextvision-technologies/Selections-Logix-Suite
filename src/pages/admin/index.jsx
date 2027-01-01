@@ -198,7 +198,7 @@ export function SystemSettings() {
           {tab === 'labels' && (
             <Card title="Default label format">
               <select aria-label="Label format" className="input sm:max-w-xs" {...register('labelFormat')}>
-                <option value="4x6">4x6 Thermal</option><option value="a5">A5</option><option value="a4">A4</option>
+                <option value="a5">A5 landscape</option><option value="4x6">4x6 Thermal</option><option value="a4">A4</option>
               </select>
               <p className="label mb-2 mt-5">Status display aliases (recorded for rollout; screens show the standard names)</p>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">

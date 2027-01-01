@@ -7,7 +7,7 @@ import { FX } from './fx.js';
 export const SERVICES = [
   { value: 'same-day', label: 'Same Day', days: 1 },
   { value: 'next-day', label: 'Next Day', days: 2 },
-  { value: 'economy', label: 'Economy', days: 4 },
+  { value: 'economy', label: 'Standard', days: 4 },
   { value: 'international', label: 'International', days: 7 },
 ];
 export const serviceLabel = (v) => SERVICES.find((s) => s.value === v)?.label || v;
@@ -50,7 +50,10 @@ export const PAYMENT_METHODS = [
   { value: 'online', label: 'Online', hint: 'JazzCash, Easypaisa, bank or card' },
   { value: 'credit', label: 'Credit (Account)', hint: 'Added to the merchant monthly invoice' },
   { value: 'cod-deduct', label: 'Deduct from COD', hint: 'Charges are taken out of the COD remittance' },
+  { value: 'foc', label: 'FOC (Free of Cost)', hint: 'Nobody pays: every charge is waived' },
 ];
+/** A Free of Cost booking: every charge is zero, and `waived` keeps what it would have been. */
+export const freeOfCost = (q) => ({ ...q, base: 0, weight: 0, fuel: 0, remote: 0, codFee: 0, insurance: 0, packaging: 0, tax: 0, total: 0, waived: q.total, pieceRates: q.pieceRates?.map((p) => ({ ...p, freight: 0 })) });
 export const paymentMethodLabel = (v) => PAYMENT_METHODS.find((p) => p.value === v)?.label || v;
 // Payment types allowed on a customer account. Create Shipment offers only these and fills in
 // the parcel's payment type and how the charges are paid.
@@ -74,11 +77,11 @@ export const paymentTermsFor = (c) => {
 };
 
 // Shipping plans are set on the customer account. They decide the service (Full Truck Load and
-// Cargo go by road, Economy) and the weight limits; payment comes from the payment types above.
+// Cargo go by road, Standard) and the weight limits; payment comes from the payment types above.
 export const SHIPPING_PLANS = [
   { value: 'cod', label: 'COD', hint: 'Cash-on-delivery parcels for online sellers.' },
-  { value: 'ftl', label: 'Full Truck Load', hint: 'A whole truck booked for one load, sent by road (Economy).', service: 'economy', heavy: true, flatRate: true },
-  { value: 'cargo', label: 'Cargo', hint: 'Heavy or bulk goods sent Economy (ground).', service: 'economy', heavy: true },
+  { value: 'ftl', label: 'Full Truck Load', hint: 'A whole truck booked for one load, sent by road (Standard).', service: 'economy', heavy: true, flatRate: true },
+  { value: 'cargo', label: 'Cargo', hint: 'Heavy or bulk goods sent Standard (ground).', service: 'economy', heavy: true },
 ];
 // Customers saved before the rename carry 'shipment'; it now means Full Truck Load.
 // The Corporate plan was removed; older accounts that had it simply drop it.
@@ -243,14 +246,17 @@ export function slabPrice(rates, zoneId, weight, destCity) {
 export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
   const {
     originCity, destCity, service = 'next-day', weight = 0.5, length, width, height,
-    cod = 0, declaredValue = 0, insurance = false, packaging = 'none', currency = 'PKR',
+    cod = 0, declaredValue = 0, insurance = false, packaging = 'none', currency = 'PKR', parts = null,
   } = input;
   const fx = FX[currency] || 1;
   const zoneId = resolveZone(originCity, destCity);
   const zone = card.zones.find((z) => z.id === zoneId) || card.zones[2];
   // A cross-border lane always prices at the international rate, whatever service was picked.
   const effectiveService = zoneId === 'X' ? 'international' : service === 'international' ? 'economy' : service;
-  const chargeable = chargeableWeight({ weight, length, width, height });
+  // Several pieces: each one is priced on its own weight and size, and the freight is their sum.
+  // Remote, packaging, COD fee and insurance are charged once per booking.
+  const pieces = (parts?.length > 1 ? parts : [{ weight, length, width, height }]).map(chargeableWeight);
+  const chargeable = pieces.reduce((a, b) => a + b, 0);
 
   const discount = 1 - (Number(override?.discountPct) || 0) / 100;
   const markup = 1 + (Number(card.markupPct) || 0) / 100;
@@ -267,10 +273,15 @@ export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
   // It is the agreed price, so the discount and markup do not apply to it; blank falls back to the card.
   const planRates = customRatesFor(override?.customRates, input.plan);
   // Weight-slab card: one price per weight and zone (any domestic service). Cross-border uses the card.
-  const slab = zoneId === 'X' ? null : slabPrice(planRates, zoneId, chargeable, destCity);
+  const slabs = pieces.map((kg) => (zoneId === 'X' ? null : slabPrice(planRates, zoneId, kg, destCity)));
+  const slab = slabs[0];
   const customRate = slab ? null : num(isSlabCard(planRates) ? null : planRates?.[CITY_MAP[destCity]?.region]?.[ZONE_KEY[effectiveService]]);
-  const base = slab ? slab.base : customRate ?? baseRate * discount * markup;
-  const weightCharge = slab ? slab.extra : slabCharge(chargeable, card.slabs) * discount * markup;
+  const freight = pieces.map((kg, i) => ({
+    base: slabs[i] ? slabs[i].base : customRate ?? baseRate * discount * markup,
+    extra: slabs[i] ? slabs[i].extra : slabCharge(kg, card.slabs) * discount * markup,
+  }));
+  const base = freight.reduce((a, f) => a + f.base, 0);
+  const weightCharge = freight.reduce((a, f) => a + f.extra, 0);
   const fuel = ((base + weightCharge) * fuelPct) / 100;
   const remote = pick('remoteCharge') ?? (CITY_MAP[destCity]?.remote ? Number(card.remoteCharge) || 0 : 0);
 
@@ -289,14 +300,14 @@ export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
   const cost = ((base + weightCharge + fuel + remote) * (Number(card.costPct) || 68)) / 100;
 
   const out = (n) => (currency === 'PKR' ? Math.round(n) : Math.round((n / fx) * 100) / 100);
-  const parts = {
+  const lines = {
     base: out(base), weight: out(weightCharge), fuel: out(fuel), remote: out(remote),
     codFee: out(codFee), insurance: out(insuranceFee), packaging: out(packagingFee), tax: out(tax),
   };
   // Total is the sum of the rounded parts so the breakdown always adds up on screen.
-  const totalRounded = Object.values(parts).reduce((a, b) => a + b, 0);
+  const totalRounded = Object.values(lines).reduce((a, b) => a + b, 0);
   return {
-    ...parts,
+    ...lines,
     total: currency === 'PKR' ? totalRounded : Math.round(totalRounded * 100) / 100,
     cost: out(cost),
     zone: zoneId,
@@ -308,6 +319,7 @@ export function quote(input, card = DEFAULT_RATE_CARD, override = null) {
     slabColumn: slab ? slab.column : null,
     flatRate: Boolean(slab && slab.upTo >= FLAT_UP_TO),
     chargeableWeight: Math.round(chargeable * 100) / 100,
+    pieceRates: freight.map((f, i) => ({ chargeableWeight: Math.round(pieces[i] * 100) / 100, freight: out(f.base + f.extra) })),
     effectiveService,
     rawTotal: total,
   };

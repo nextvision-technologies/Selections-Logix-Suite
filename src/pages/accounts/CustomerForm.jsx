@@ -286,7 +286,7 @@ const RATE_CARD_INFO = {
 const RATE_CARD_ORDER = ['Custom', 'Standard', 'Merchant Plus', 'Corporate Contract'];
 // A price box counts only when something is typed in it (untouched boxes are undefined).
 const hasValue = (x) => x !== undefined && x !== null && String(x).trim() !== '';
-const SERVICE_COLS = [['sameDay', 'Same day'], ['nextDay', 'Next day'], ['economy', 'Economy'], ['international', 'International']];
+const SERVICE_COLS = [['sameDay', 'Same day'], ['nextDay', 'Next day'], ['economy', 'Standard'], ['international', 'International']];
 const ZONE_ROWS = [['A', 'Same city'], ['B', 'Same province'], ['C', 'Other provinces'], ['X', 'Cross-border']];
 
 // Names used when listing what to fix.

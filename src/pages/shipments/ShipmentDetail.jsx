@@ -134,7 +134,7 @@ export function ShipmentDetail() {
         <div className="space-y-4 lg:col-span-2">
           <Card title="Summary">
             <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-              <KV label="Sender"><span className="block">{s.sender.name}</span><span className="block text-xs font-normal text-ink-muted">{s.sender.address}<br />{s.sender.phone}</span></KV>
+              <KV label="Sender"><span className="block">{s.sender.name}</span><span className="block text-xs font-normal text-ink-muted">{s.sender.address}<br />{s.sender.phone}{s.sender.altPhone ? ` / ${s.sender.altPhone}` : ''}{s.sender.cnic && <><br />ID {maskNationalId(s.sender.cnic)}</>}</span></KV>
               <KV label="Receiver">
                 <span className="block">{s.receiver.name}</span>
                 <span className="block text-xs font-normal text-ink-muted">
@@ -162,6 +162,7 @@ export function ShipmentDetail() {
               <KV label="Product type">{productTypeLabel(s.productType)}</KV>
               <KV label="Pieces">{s.parcel.pieces}</KV>
               <KV label="Weight">{s.parcel.weight} kg</KV>
+              {s.parcel.parts && <KV label="Each piece">{s.parcel.parts.map((p, i) => <span key={i} className="block">{i + 1}: {p.weight} kg{p.length ? ` (${p.length} x ${p.width} x ${p.height} cm)` : ''}, {money(p.freight, s.currency)}</span>)}</KV>}
               <KV label="Chargeable">{s.chargeableWeight} kg</KV>
               <KV label="Dimensions">{s.parcel.length} x {s.parcel.width} x {s.parcel.height} cm</KV>
               <KV label="Packaging">{PACKAGING.find((p) => p.value === s.parcel.packaging)?.label}</KV>

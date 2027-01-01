@@ -4,7 +4,7 @@
 import { lazy } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import {
-  Banknote, Bell, Bike, Building2, Contact, MapPin, FileCog, FileSpreadsheet, HandCoins, History, LayoutDashboard, PackagePlus, PackageSearch, Plug, Printer, Scale, ScanLine, Settings, ShieldAlert, Store, Tags, Truck, Users, Wallet, Waypoints,
+  Banknote, Bell, Bike, Building2, Contact, IdCard, MapPin, FileCog, FileSpreadsheet, HandCoins, History, LayoutDashboard, PackagePlus, PackageSearch, Plug, Printer, Scale, ScanLine, Settings, ShieldAlert, Store, Tags, Truck, Users, Wallet, Waypoints,
 } from 'lucide-react';
 import { useAuth } from '../store/authStore.js';
 import { useCan } from '../hooks/useApp.js';
@@ -85,6 +85,7 @@ export const routeTable = [
   { path: '/notifications', element: named(notif, 'NotificationCenter'), module: 'notifications', nav: { group: 'Insights', label: 'Notifications', icon: Bell } },
 
   { path: '/admin/users', element: named(() => import('../pages/accounts/Users.jsx'), 'UsersAdmin'), module: 'admin', roles: ['super_admin'], nav: { group: 'Administration', label: 'Users & Roles', icon: ShieldAlert }, title: 'Users & Roles' },
+  { path: '/admin/employees', element: named(() => import('../pages/accounts/Employees.jsx'), 'EmployeeList'), module: 'admin', roles: ['super_admin'], nav: { group: 'Administration', label: 'Employees', icon: IdCard }, title: 'Employees' },
   { path: '/admin/branches', element: named(() => import('../pages/accounts/Branches.jsx'), 'BranchSetup'), module: 'admin', roles: ['super_admin'], nav: { group: 'Administration', label: 'Branch Setup', icon: Building2 }, title: 'Branch Setup' },
   { path: '/admin/audit', element: named(adm, 'AuditLog'), module: 'admin', nav: { group: 'Administration', label: 'Audit Log', icon: History }, title: 'Audit Log' },
   { path: '/admin/settings', element: named(adm, 'SystemSettings'), module: 'admin', nav: { group: 'Administration', label: 'Settings', icon: Settings }, title: 'Settings' },

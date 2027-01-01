@@ -9,7 +9,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { DB, Query, T, listAll } from './context.js';
 import { toShipment, track } from './shipments.js';
-import { CITY_GROUPS, CITY_MAP, NCL_SERVICE_CITIES, PK_CITY_COUNT } from './shared/geo.js';
+import { CITY_GROUPS, CITY_MAP, NCL_SERVICE_CITIES, PK_CITY_COUNT, normalizeCn } from './shared/geo.js';
 import { SERVICES, SHIPPING_PLANS } from './shared/pricing.js';
 import { STATUS } from './shared/status.js';
 import { COMPANY } from './shared/company.js';
@@ -18,7 +18,8 @@ const MODEL = 'claude-opus-5-5';
 const MAX_TURNS = 12; // messages of history kept per request
 const MAX_CHARS = 1000; // per message
 const PK_OFFSET_MIN = 5 * 60; // Pakistan time (UTC+5), used for "today"
-const AWB_RE = /\bSLX\s?-?\d{4,}\b/i;
+// New CNs (NCL-LHE-311226-0001, dashes optional) and the older SLX100001 numbers.
+const AWB_RE = /\b(?:SLX\s?-?\d{4,}|NCL[\s-]?[A-Z0-9]{2,3}[\s-]?\d{6}[\s-]?\d{4,5})\b/i;
 
 // ---------------------------------------------------------------- what the bot knows
 const contactLines = [
@@ -42,7 +43,7 @@ const SYSTEM = `You are "NCL Assistant", the friendly customer-help chatbot of $
 - Services: ${SERVICES.map((s) => `${s.label} (about ${s.days} day${s.days > 1 ? 's' : ''})`).join(', ')}.
 - Shipping plans: ${SHIPPING_PLANS.map((p) => `${p.label}: ${p.hint}`).join(' ')}
 - Parcel journey (statuses): ${[STATUS.BOOKED, STATUS.PICKED, STATUS.ORIGIN, STATUS.TRANSIT, STATUS.DEST, STATUS.OFD, STATUS.DELIVERED].join(' -> ')}. Other statuses: ${STATUS.FAILED} (the rider could not deliver; it will be tried again), ${STATUS.REATTEMPT}, ${STATUS.RTO} and ${STATUS.RETURNED} (going back to the sender), ${STATUS.CANCELLED}.
-- Tracking numbers look like SLX100001 and are printed on the label.
+- Tracking (CN) numbers look like NCL-LHE-311226-0001 (older parcels: SLX100001) and are printed on the label.
 - Cash on delivery (COD): the rider collects cash from the receiver; NCL pays it to the merchant in payouts after deducting charges and applicable taxes.
 - Business accounts (merchants) are opened by the NCL team; a new seller should contact NCL to open one.
 ${contactLines.length ? `- Contact: ${contactLines.join('; ')}.` : '- Contact: point people to the Contact page (/contact); no phone or email is published yet.'}
@@ -58,10 +59,10 @@ ${contactLines.length ? `- Contact: ${contactLines.join('; ')}.` : '- Contact: p
 const TOOLS_BASE = [
   {
     name: 'track_parcel',
-    description: 'Look up one parcel by its tracking number (AWB, e.g. SLX100001). Returns its status, cities, service, expected delivery and history. Anyone may use it.',
+    description: 'Look up one parcel by its tracking number (AWB, e.g. NCL-LHE-311226-0001). Returns its status, cities, service, expected delivery and history. Anyone may use it.',
     input_schema: {
       type: 'object',
-      properties: { awb: { type: 'string', description: 'The tracking number, e.g. SLX100001' } },
+      properties: { awb: { type: 'string', description: 'The tracking number, e.g. NCL-LHE-311226-0001' } },
       required: ['awb'],
       additionalProperties: false,
     },
@@ -111,7 +112,7 @@ const pkDate = (d = new Date()) => new Date(d.getTime() + PK_OFFSET_MIN * 60000)
 const shortDate = (iso) => (iso ? new Date(new Date(iso).getTime() + PK_OFFSET_MIN * 60000).toISOString().slice(0, 16).replace('T', ' ') : null);
 
 async function trackTool(ctx, { awb }) {
-  const code = String(awb || '').replace(/[\s-]/g, '').toUpperCase();
+  const code = normalizeCn(awb);
   const { shipment } = await track(ctx, { awb: code });
   if (!shipment) return { found: false, awb: code };
   return {
@@ -257,7 +258,7 @@ async function ruleReply(ctx, me, raw) {
   }
 
   if (has(text, ['my parcel', 'my shipment', 'meri parcel', 'meri parcels', 'mere parcel', 'aaj', 'ajj', 'today', 'kal ', 'yesterday'])) {
-    if (!me) return say('Apni parcels dekhne ke liye pehle /admin/login par sign in kar lein, ya parcel ka tracking number (jaise SLX100001) yahan likh dein. Main foran status bata doon ga!', 'To see your parcels, please sign in at /admin/login, or type a tracking number (like SLX100001) here and I\'ll check it right away!');
+    if (!me) return say('Apni parcels dekhne ke liye pehle /admin/login par sign in kar lein, ya parcel ka tracking number (jaise NCL-LHE-311226-0001) yahan likh dein. Main foran status bata doon ga!', 'To see your parcels, please sign in at /admin/login, or type a tracking number (like NCL-LHE-311226-0001) here and I\'ll check it right away!');
     const yesterday = has(text, ['kal ', 'yesterday']) && !has(text, ['aaj', 'ajj', 'today']);
     const d = pkDate(new Date(Date.now() - (yesterday ? 86400000 : 0)));
     const out = await myParcelsTool(ctx, me, { from: d, to: d });
@@ -270,7 +271,7 @@ async function ruleReply(ctx, me, raw) {
     };
   }
 
-  if (has(text, ['track', 'kahan', 'kidhar', 'status'])) return say('Zaroor! Apni parcel ka tracking number (jaise SLX100001) likh dein, main abhi status bata deta hoon.', 'Sure! Type your tracking number (like SLX100001) and I\'ll check the status right away.');
+  if (has(text, ['track', 'kahan', 'kidhar', 'status'])) return say('Zaroor! Apni parcel ka tracking number (jaise NCL-LHE-311226-0001) likh dein, main abhi status bata deta hoon.', 'Sure! Type your tracking number (like NCL-LHE-311226-0001) and I\'ll check the status right away.');
   if (has(text, ['price', 'rate', 'charges', 'kitna', 'kitne', 'cost', 'qeemat', 'qimat'])) return say('Rate parcel ke wazan, cities, service aur aap ke plan par depend karta hai. Booking ke waqt exact price saamne aa jati hai, ya hamari team aap ko rates bhej degi. Contact page se raabta kar lein!', 'Rates depend on weight, cities, service and your plan. The booking screen shows the exact price, or our team can share rates with you. Just reach out on the Contact page!');
   const town = Object.keys(CITY_MAP).find((c) => c.length > 3 && text.includes(` ${c.toLowerCase()} `));
   if (town && has(text, ['deliver', 'service', 'jata', 'jati', 'jaati', 'hoti', 'available', 'bhej', 'city', 'shehar'])) {
@@ -281,7 +282,7 @@ async function ruleReply(ctx, me, raw) {
   if (has(text, ['cod', 'cash on delivery', 'payment', 'paisa', 'paise', 'payout'])) return say('COD mein rider receiver se cash leta hai, aur NCL charges aur taxes kaat kar payout mein merchant ko raqam bhej deti hai. Aap ka paisa mehfooz hai!', 'With COD the rider collects cash from the receiver, and NCL pays it to the merchant in payouts after charges and taxes. Your money is in safe hands!');
   if (has(text, ['account', 'register', 'signup', 'sign up', 'merchant', 'business', 'join'])) return say('Bahut khoob! Business account NCL team kholti hai. Contact page par apni details bhej dein, hamari team jald raabta karegi.', 'Great to hear! Business accounts are opened by the NCL team. Send your details from the Contact page and we\'ll get back to you soon.');
   if (has(text, ['contact', 'phone', 'number', 'whatsapp', 'email', 'raabta', 'rabta'])) return say(`Hum se raabta karne ke liye Contact page (/contact) dekhein${contactLines.length ? `: ${contactLines.join(', ')}` : ''}. Hum khushi se madad karenge!`, `You can reach us from the Contact page (/contact)${contactLines.length ? `: ${contactLines.join(', ')}` : ''}. We'd love to help!`);
-  if (has(text, ['service', 'same day', 'next day', 'economy', 'international', 'days', 'din'])) return say(`Hamari services: ${SERVICES.map((s) => `${s.label} (~${s.days} din)`).join(', ')}.`, `Our services: ${SERVICES.map((s) => `${s.label} (~${s.days} day${s.days > 1 ? 's' : ''})`).join(', ')}.`);
+  if (has(text, ['service', 'same day', 'next day', 'standard', 'economy', 'international', 'days', 'din'])) return say(`Hamari services: ${SERVICES.map((s) => `${s.label} (~${s.days} din)`).join(', ')}.`, `Our services: ${SERVICES.map((s) => `${s.label} (~${s.days} day${s.days > 1 ? 's' : ''})`).join(', ')}.`);
   if (has(text, ['salam', 'hello', 'hi ', 'hey', 'aoa', 'assalam'])) return say('Wa Alaikum Assalam! NCL Assistant haazir hai. Parcel track karni ho, rates ya services ke baare mein poochna ho, bataiye!', 'Hello! NCL Assistant here. Ask me to track a parcel, or about our services, cities or rates!');
   if (has(text, ['shukriya', 'thanks', 'thank you', 'jazak'])) return say('Aap ka bhi bahut shukriya! Kabhi bhi zaroorat ho, main yahin hoon. 😊', 'You\'re very welcome! I\'m here whenever you need me. 😊');
   return say('Main aap ki madad zaroor karna chahta hoon! Aap parcel ka tracking number likh sakte hain, ya services, cities, rates ya COD ke baare mein pooch sakte hain.', 'I\'d love to help! You can type a tracking number, or ask about our services, cities, rates or COD.');

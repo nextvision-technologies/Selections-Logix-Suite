@@ -75,7 +75,7 @@ export function ParcelScan() {
           <form onSubmit={(e) => { e.preventDefault(); scan(code); }}>
             <div className="relative">
               <ScanLine size={18} className="absolute start-3 top-3 text-ink-muted" aria-hidden />
-              <input ref={input} autoFocus aria-label="AWB barcode" value={code} onChange={(e) => setCode(e.target.value)} placeholder="SLX100001" className="input !py-2.5 !ps-10 font-mono text-base" />
+              <input ref={input} autoFocus aria-label="AWB barcode" value={code} onChange={(e) => setCode(e.target.value)} placeholder="NCL-LHE-311226-0001" className="input !py-2.5 !ps-10 font-mono text-base" />
             </div>
             <button type="submit" className="btn-primary mt-2 w-full" disabled={!code.trim()}>Scan</button>
           </form>

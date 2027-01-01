@@ -131,14 +131,15 @@ export const useData = create(
     {
       name: 'slx-data',
       // Version 2 dropped the sample data. Anything saved by version 1 was sample-based, so start clean.
-      version: 6,
+      version: 7,
       // v1 held sample data (dropped). v3 made A5 the default label size. v4 moved shipments,
       // COD, deposits and payouts to the database, so old browser copies are dropped.
       // v5/v6 renamed the business to NCL - Niazi Cargo & Logistic; saved settings still holding an old name follow.
+      // v7 made A5 (now landscape) the default label size again; it can still be changed in Settings.
       migrate: (state, version) => {
         if (version < 2 || !state) return {};
         const next = { ...state };
-        if (version < 3) next.settings = { ...(state.settings || {}), labelFormat: 'a5' };
+        if (version < 7 && state.settings) next.settings = { ...state.settings, labelFormat: 'a5' };
         if (version < 6 && next.settings) {
           const s = { ...next.settings };
           const OLD = ['Selections Logix Suite', 'Selections Technologies', 'Niazi Cargo'];

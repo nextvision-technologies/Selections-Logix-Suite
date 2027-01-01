@@ -168,7 +168,7 @@ export function RateCards() {
         <Card title="First 0.5 kg, in PKR" bodyClass="">
           <div className="scroll-thin overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="bg-surface text-xs text-ink-muted"><tr>{['Zone', 'Same day', 'Next day', 'Economy', 'International', ''].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2 text-start font-medium">{h}</th>)}</tr></thead>
+              <thead className="bg-surface text-xs text-ink-muted"><tr>{['Zone', 'Same day', 'Next day', 'Standard', 'International', ''].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2 text-start font-medium">{h}</th>)}</tr></thead>
               <tbody>{rateCard.zones.map((z) => <tr key={z.id} className="border-t border-line"><td className="whitespace-nowrap px-4 py-2 font-medium">{z.name}</td><td className="px-4 py-2">{z.sameDay}</td><td className="px-4 py-2">{z.nextDay}</td><td className="px-4 py-2">{z.economy}</td><td className="px-4 py-2">{z.international}</td><td className="px-4 py-2">{canEdit && <button type="button" className="btn-outline btn-sm" onClick={() => setEditZone(z)}><Pencil size={13} aria-hidden /> Edit</button>}</td></tr>)}</tbody>
             </table>
           </div>
@@ -202,7 +202,7 @@ export function RateCards() {
           {!areaRates.length ? <p className="p-4 text-sm text-ink-muted">No city or province rates yet. Every destination uses the normal rate card.</p> : (
             <div className="scroll-thin overflow-x-auto">
               <table className="w-full text-sm">
-                <thead className="bg-surface text-xs text-ink-muted"><tr>{['Applies to', 'Same day', 'Next day', 'Economy', 'Fuel %', 'Tax %', 'Remote', 'Status', ''].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2 text-start font-medium">{h}</th>)}</tr></thead>
+                <thead className="bg-surface text-xs text-ink-muted"><tr>{['Applies to', 'Same day', 'Next day', 'Standard', 'Fuel %', 'Tax %', 'Remote', 'Status', ''].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2 text-start font-medium">{h}</th>)}</tr></thead>
                 <tbody>
                   {[...areaRates].sort((a, b) => a.scope.localeCompare(b.scope) || a.value.localeCompare(b.value)).map((a) => (
                     <tr key={a.id} className="border-t border-line">
@@ -247,7 +247,7 @@ export function RateCards() {
         open={!!editZone}
         onClose={() => setEditZone(null)}
         title={`Edit ${editZone?.name}`}
-        fields={[['sameDay', 'Same day'], ['nextDay', 'Next day'], ['economy', 'Economy'], ['international', 'International']].map(([name, label]) => ({ name, label, type: 'number', required: true, min: 0 }))}
+        fields={[['sameDay', 'Same day'], ['nextDay', 'Next day'], ['economy', 'Standard'], ['international', 'International']].map(([name, label]) => ({ name, label, type: 'number', required: true, min: 0 }))}
         defaultValues={editZone}
         onSubmit={async (v) => { if (await persist({ ...rateCard, zones: rateCard.zones.map((z) => (z.id === editZone.id ? { ...z, ...v } : z)) }, `${editZone.name} rates updated`, 'Zone rates saved')) setEditZone(null); }}
       />
@@ -260,7 +260,7 @@ export function RateCards() {
           { name: 'area', label: 'Applies to (destination)', type: 'select', required: true, options: AREA_OPTIONS, full: true },
           { name: 'sameDay', label: 'Same day: first 0.5 kg (PKR)', type: 'number', min: 0, placeholder: 'Blank = card rate' },
           { name: 'nextDay', label: 'Next day: first 0.5 kg (PKR)', type: 'number', min: 0, placeholder: 'Blank = card rate' },
-          { name: 'economy', label: 'Economy: first 0.5 kg (PKR)', type: 'number', min: 0, placeholder: 'Blank = card rate' },
+          { name: 'economy', label: 'Standard: first 0.5 kg (PKR)', type: 'number', min: 0, placeholder: 'Blank = card rate' },
           { name: 'remoteCharge', label: 'Remote-area charge (PKR)', type: 'number', min: 0, placeholder: 'Blank = card rule' },
           { name: 'fuelPct', label: 'Fuel surcharge %', type: 'number', min: 0, max: 100, placeholder: `Blank = ${rateCard.fuelPct}%` },
           { name: 'taxPct', label: 'Tax % (e.g. provincial sales tax)', type: 'number', min: 0, max: 100, placeholder: `Blank = ${rateCard.taxPct}%` },

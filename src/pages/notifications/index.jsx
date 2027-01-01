@@ -45,5 +45,5 @@ export function NotificationCenter() {
   );
 }
 
-const SAMPLE_VARS = { name: 'Sara Ali', awb: 'SLX100123', merchant: 'Noor Cosmetics', city: 'Lahore', eta: '12 Nov', cod: 'Rs 3,500', link: 'yourdomain.com/track/SLX100123' };
+const SAMPLE_VARS = { name: 'Sara Ali', awb: 'NCL-LHE-311226-0001', merchant: 'Noor Cosmetics', city: 'Lahore', eta: '12 Nov', cod: 'Rs 3,500', link: 'yourdomain.com/track/NCL-LHE-311226-0001' };
 

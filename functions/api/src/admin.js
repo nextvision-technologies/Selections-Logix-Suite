@@ -45,7 +45,7 @@ export async function deleteBranch(ctx, me, { id }) {
   requireSuper(me);
   const { db, teams } = ctx;
   assert(await getRowOrNull(db, T.branches, id), 'Branch not found', 404);
-  for (const table of [T.profiles, T.riders, T.customers]) {
+  for (const table of [T.profiles, T.employees, T.riders, T.customers]) {
     if (await countRows(db, table, [Query.equal('branch_id', id)])) throw new ApiError('Branch is still in use. Set it Inactive instead.');
   }
   // Shipments keep their origin / destination branch for reports and routing.

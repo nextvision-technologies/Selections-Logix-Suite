@@ -7,10 +7,11 @@ import { ApiError, friendly, loadCaller, sdk } from './context.js';
 import { bootstrap, deleteBranch, saveBranch, savePricing } from './admin.js';
 import { deleteCustomer, deleteDocument, documentLink, registerDocument, saveCustomer, saveReceiver, setCustomerStatus, updateReceiver } from './customers.js';
 import { chat } from './chat.js';
+import { deleteEmployee, saveEmployee } from './employees.js';
 import { loadCities, resetCity, saveCity } from './cities.js';
 import { createUser, setUserPassword, touchLogin, updateUser } from './users.js';
 import {
-  addNote, assignRider, changeStatus, createPayout, createShipment, markPayoutPaid, reconcileDeposit, recordDeposit, setPayoutStatus, track,
+  addNote, assignRider, changeStatus, createPayout, createShipment, markPayoutPaid, nextCn, reconcileDeposit, recordDeposit, setPayoutStatus, track,
   updateShipment,
 } from './shipments.js';
 
@@ -20,6 +21,8 @@ const ACTIONS = {
   'users.create': createUser,
   'users.update': updateUser,
   'users.set_password': setUserPassword,
+  'employees.save': saveEmployee,
+  'employees.delete': deleteEmployee,
   'branches.save': saveBranch,
   'branches.delete': deleteBranch,
   'cities.save': saveCity,
@@ -34,6 +37,7 @@ const ACTIONS = {
   'receivers.save': saveReceiver,
   'receivers.update': updateReceiver,
   'shipments.create': createShipment,
+  'shipments.next_cn': nextCn,
   'shipments.status': changeStatus,
   'shipments.assign': assignRider,
   'shipments.note': addNote,

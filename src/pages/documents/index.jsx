@@ -76,7 +76,7 @@ function OtherDocuments() {
     <div className="grid items-start gap-4 lg:grid-cols-2">
       <Card title="Shipment documents">
         <label htmlFor="docawb" className="label">AWB</label>
-        <input id="docawb" className="input mb-3 font-mono" list="awb-list2" placeholder="SLX100001" value={awb} onChange={(e) => setAwb(e.target.value)} />
+        <input id="docawb" className="input mb-3 font-mono" list="awb-list2" placeholder="NCL-LHE-311226-0001" value={awb} onChange={(e) => setAwb(e.target.value)} />
         <datalist id="awb-list2">{shipments.slice(0, 40).map((x) => <option key={x.id} value={x.awb} />)}</datalist>
         <div className="grid gap-2 sm:grid-cols-2">
           {Object.keys(SHIP_DOCS).map((name) => <button key={name} type="button" className="btn-outline justify-start" onClick={() => openShip(name)}><Printer size={15} aria-hidden /> {name}</button>)}

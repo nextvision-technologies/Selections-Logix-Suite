@@ -101,6 +101,25 @@ export function branchStats(branchId, shipments, codTransactions) {
   return { ...k, cash, list };
 }
 
+/** Who a COD transaction or payout belongs to: a customer account, or a walk-in (Retail) sender under
+ *  the key "retail:<phone>", whose details come from their shipment. */
+export function codPayee(key, merchants, codTransactions, shipments) {
+  if (!String(key || '').startsWith('retail:')) return merchants.find((m) => m.id === key) || null;
+  const txn = codTransactions.find((t) => t.merchantId === key);
+  const sender = shipments.find((s) => s.id === txn?.shipmentId)?.sender;
+  return { id: key, walkIn: true, name: sender?.name || 'Walk-in sender', phone: sender?.phone || key.slice(7), cnic: sender?.cnic || '', address: sender?.address || '', city: sender?.city || '' };
+}
+
+/** Bank accounts given for a walk-in payout, one per IBAN with the parcels booked for it. Normally one. */
+export function walkInAccounts(payout, codTransactions, shipments) {
+  const out = {};
+  codTransactions.filter((t) => payout?.txnIds.includes(t.id)).forEach((t) => {
+    const s = shipments.find((x) => x.id === t.shipmentId)?.sender;
+    if (s?.iban) (out[s.iban] ||= { iban: s.iban, bankName: s.bankName, accountTitle: s.accountTitle, awbs: [] }).awbs.push(t.awb);
+  });
+  return Object.values(out);
+}
+
 export function merchantStats(merchantId, shipments, codTransactions, payouts) {
   const list = shipments.filter((s) => s.merchantId === merchantId);
   const txns = codTransactions.filter((t) => t.merchantId === merchantId);

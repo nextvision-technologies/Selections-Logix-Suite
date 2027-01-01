@@ -7,16 +7,16 @@
 import {
   ApiError, ID, LABEL, Query, Role, T, createRow, customerPerms, getRowOrNull, isActive, isSuper, listAll, nextCode, read, updateRow,
 } from './context.js';
-import { assert, checkPhone, last10, nz } from './validate.js';
-import { CITY_MAP } from './shared/geo.js';
-import { DEFAULT_RATE_CARD, quote } from './shared/pricing.js';
+import { MSG, assert, checkCnic, checkPhone, isBusinessName, isIban, last10, normalizeIban, nz } from './validate.js';
+import { CITY_MAP, cnPrefix, normalizeCn } from './shared/geo.js';
+import { DEFAULT_RATE_CARD, freeOfCost, quote, shippingPlan } from './shared/pricing.js';
 import { NEXT_STATUS, STATUS } from './shared/status.js';
 import { toPKR } from './shared/fx.js';
 
 const nowISO = () => new Date().toISOString();
 const sum = (arr, fn) => arr.reduce((n, x) => n + (Number(fn(x)) || 0), 0);
 const SERVICES = ['same-day', 'next-day', 'economy', 'international'];
-const PAYMENT_STATUS = { cash: 'Paid in cash', online: 'Paid online', credit: 'Billed to account', 'cod-deduct': 'Deduct from COD' };
+const PAYMENT_STATUS = { cash: 'Paid in cash', online: 'Paid online', credit: 'Billed to account', 'cod-deduct': 'Deduct from COD', foc: 'Free of cost' };
 const TERM_RULES = { cod: { paymentType: 'cod' }, topay: { paymentType: 'topay' }, credit: { paymentType: 'prepaid', method: 'credit' }, debit: { paymentType: 'prepaid' } };
 
 // ---------------------------------------------------------------- row <-> shipment
@@ -91,6 +91,11 @@ async function moneyPerms(db, { merchantId, riderId, branchId }) {
   ]);
 }
 
+// COD of a walk-in (Retail) sender has no customer account. Its transactions and payouts carry
+// "retail:<sender phone key>" in merchant_id instead, so one sender's parcels are paid together.
+const walkInKey = (sh) => `${RETAIL_BOOK}:${last10(sh.sender?.phone)}`;
+const isWalkInKey = (id) => String(id || '').startsWith(`${RETAIL_BOOK}:`);
+
 const inBranch = (me, sh) => [sh.originBranchId, sh.destBranchId].includes(me.branch_id);
 const isFinance = (me) => isActive(me) && ['super_admin', 'accountant'].includes(me.role);
 
@@ -157,6 +162,18 @@ async function rateCard(db) {
   try { return { ...DEFAULT_RATE_CARD, ...JSON.parse(row.card) }; } catch { return DEFAULT_RATE_CARD; }
 }
 
+// Each city counts from 0001 every day, in its own counter row (e.g. cn-NCL-LHE-311226).
+const cnOf = (prefix, n) => `${prefix}-${String(n).padStart(4, '0')}`;
+
+/** The CN the next booking from this city gets, to show on the form. Nothing is reserved until it is booked. */
+export async function nextCn(ctx, me, { city }) {
+  if (!isActive(me) || !['super_admin', 'branch_manager', 'warehouse', 'merchant'].includes(me.role)) throw new ApiError('You cannot book shipments.', 403);
+  assert(CITY_MAP[city], 'Choose the sender city');
+  const prefix = cnPrefix(city);
+  const row = await getRowOrNull(ctx.db, T.counters, `cn-${prefix}`);
+  return { cn: cnOf(prefix, (Number(row?.value) || 0) + 1) };
+}
+
 /**
  * form: the Create Shipment form values. The server prices it and assigns the AWB.
  * Corporate: booked for a customer account (its plan, payment types and rate card).
@@ -186,10 +203,22 @@ export async function createShipment(ctx, me, { form = {} }) {
   }
   assert(nz(sender.name) && nz(sender.address) && nz(receiver.name) && nz(receiver.address), 'Sender and receiver need a name and an address');
   checkPhone(nz(sender.phone));
+  checkPhone(nz(sender.altPhone));
+  checkCnic(nz(sender.cnic));
+  assert(!nz(sender.altPhone) || last10(sender.altPhone) !== last10(sender.phone), 'Sender second phone must be different from the first');
   checkPhone(nz(receiver.phone));
   assert(nz(receiver.phone), 'Receiver phone is required');
-  checkNotSenderPhone(sender.phone, receiver);
-  const weight = Number(form.weight);
+  checkNotSenderPhone(sender, receiver);
+  // Several pieces come with their own weight and size. Truck and cargo plans price the whole load instead.
+  const size = (n) => Math.max(Number(n) || 0, 0);
+  const parts = Array.isArray(form.parts) && form.parts.length > 1 && (retail || !shippingPlan(form.plan)?.heavy)
+    ? form.parts.map((p) => ({ weight: Number(p?.weight), length: size(p?.length), width: size(p?.width), height: size(p?.height) })) : null;
+  if (parts) {
+    assert(parts.length <= 50, 'At most 50 pieces per booking');
+    assert(parts.length === Number(form.pieces), 'Enter the weight of every piece');
+    parts.forEach((p, i) => assert(p.weight > 0 && p.weight <= 40000, `Enter the weight of piece ${i + 1}`));
+  }
+  const weight = parts ? Math.round(sum(parts, (p) => p.weight) * 1000) / 1000 : Number(form.weight);
   assert(weight > 0 && weight <= 40000, 'Enter a valid weight');
 
   const international = origin.country !== dest.country;
@@ -201,8 +230,15 @@ export async function createShipment(ctx, me, { form = {} }) {
   const terms = retail ? [] : Array.isArray(cust.payment_types) ? cust.payment_types : [];
   const payTerm = retail ? null : nz(form.payTerm);
   if (retail) {
-    assert((form.paymentType || 'prepaid') === 'prepaid', 'Retail bookings are paid at the counter (no COD or To-Pay)');
-    assert(['cash', 'online'].includes(form.payment?.method), 'Retail bookings are paid by cash or online transfer');
+    const type = form.paymentType || 'prepaid';
+    if (type === 'prepaid') assert(['cash', 'online', 'foc'].includes(form.payment?.method), 'Choose cash, online or free of cost');
+    if (type === 'cod') {
+      assert(form.payment?.method === 'cod-deduct', 'Delivery charges of a Retail COD booking are deducted from the COD');
+      assert(nz(sender.phone), 'Sender phone is required for COD, to pay the money back');
+      assert(nz(sender.bankName), 'Choose the bank the COD amount is sent to');
+      assert(isBusinessName(sender.accountTitle), 'Enter the title of the bank account the COD amount is sent to');
+      assert(isIban(sender.iban), MSG.iban);
+    }
   }
   if (terms.length) {
     assert(payTerm && terms.includes(payTerm), 'Choose a payment type that is enabled on this customer account');
@@ -215,9 +251,13 @@ export async function createShipment(ctx, me, { form = {} }) {
   const cod = paymentType === 'cod' ? Number(form.cod) || 0 : 0;
   assert(paymentType !== 'cod' || cod > 0, 'Enter the COD amount');
 
+  // Free of Cost is a counter decision for walk-in parcels; nothing is charged, so nothing counts as revenue.
+  const foc = form.payment?.method === 'foc' && paymentType === 'prepaid';
+  assert(retail || form.payment?.method !== 'foc', 'Free of cost is only for Retail bookings');
+
   const plan = retail ? null : nz(form.plan);
-  const q = quote({
-    originCity: sender.city, destCity: receiver.city, service, weight, length: form.length, width: form.width, height: form.height, plan,
+  const priced = quote({
+    originCity: sender.city, destCity: receiver.city, service, weight, length: form.length, width: form.width, height: form.height, plan, parts,
     cod, declaredValue: form.declaredValue, insurance: form.insurance, packaging: form.packaging, currency,
   }, await rateCard(db), retail ? null : {
     discountPct: Number(cust.discount_pct) || 0, customRates: customRatesOf(cust),
@@ -225,19 +265,25 @@ export async function createShipment(ctx, me, { form = {} }) {
     fuelPct: cust.fuel_pct ?? null, taxPct: cust.sales_tax_pct ?? null,
   });
 
+  const q = foc ? freeOfCost(priced) : priced;
+  assert(!(retail && paymentType === 'cod') || cod >= q.total, 'COD amount is less than the delivery charges, so they cannot be deducted');
+
   const days = { 'same-day': 1, 'next-day': 2, economy: 4, international: 7 }[service];
   const created = nowISO();
   const by = me.full_name || 'User';
   const payment = paymentType === 'topay'
     ? { method: 'topay', status: 'Due on delivery', amount: q.total }
-    : form.payment?.method ? { ...form.payment, amount: q.total, status: PAYMENT_STATUS[form.payment.method] || 'Paid' } : null;
-  const awb = `SLX${await nextCode(db, 'awb', 100000)}`;
+    : form.payment?.method ? { ...form.payment, amount: q.total, status: PAYMENT_STATUS[form.payment.method] || 'Paid', ...(foc ? { waived: q.waived } : {}) } : null;
+  const prefix = cnPrefix(sender.city);
+  const awb = cnOf(prefix, await nextCode(db, `cn-${prefix}`));
 
   const sh = {
     id: awb, awb, merchantId: cust ? cust.$id : null, bookingType: retail ? 'retail' : 'corporate', originBranchId: origin.branchId, destBranchId: dest.branchId,
     originCity: sender.city, destCity: receiver.city, courier: nz(form.courier) || 'NCL',
     service, status: STATUS.BOOKED, currency,
-    sender: { name: nz(sender.name), phone: nz(sender.phone), address: nz(sender.address), city: sender.city },
+    sender: { name: nz(sender.name), phone: nz(sender.phone), address: nz(sender.address), city: sender.city, altPhone: nz(sender.altPhone), cnic: nz(sender.cnic),
+      // Where a walk-in sender's COD is paid; customer accounts keep theirs on the account.
+      ...(retail && paymentType === 'cod' ? { bankName: nz(sender.bankName).slice(0, 80), accountTitle: nz(sender.accountTitle), iban: normalizeIban(sender.iban) } : {}) },
     receiver: { ...receiver, region: dest.region },
     productType: nz(form.productType) || 'parcel', plan, payTerm,
     parcel: {
@@ -245,6 +291,7 @@ export async function createShipment(ctx, me, { form = {} }) {
       declaredValue: Number(form.declaredValue) || 0,
       items: (form.items || []).slice(0, 100).map((i) => ({ ...i, qty: Number(i.qty) || 1, value: Number(i.value) || 0 })),
       packaging: nz(form.packaging) || 'none', pieces: Number(form.pieces) || 1, insurance: !!form.insurance,
+      ...(parts ? { parts: parts.map((p, i) => ({ ...p, ...priced.pieceRates[i], ...(foc ? { freight: 0 } : {}) })) } : {}),
     },
     notes: String(form.notes || '').slice(0, 300), paymentType, payment, toPay: paymentType === 'topay' ? q.total : 0,
     cod, codStatus: cod > 0 ? 'Pending' : 'None', createdAt: created, createdBy: me.id,
@@ -309,7 +356,7 @@ export async function changeStatus(ctx, me, { ids, status, opts = {} }) {
         // Delivery creates the cash trail: the rider now holds this COD.
         sh.codStatus = 'Collected';
         const txn = {
-          shipment_id: sh.id, awb: sh.awb, rider_id: sh.riderId, merchant_id: sh.merchantId, branch_id: sh.destBranchId,
+          shipment_id: sh.id, awb: sh.awb, rider_id: sh.riderId, merchant_id: sh.merchantId || walkInKey(sh), branch_id: sh.destBranchId,
           amount: sh.cod, currency: sh.currency, status: 'Collected', collected_at: at, deposit_id: null, payout_id: null,
         };
         const row = await createRow(db, T.codTxns, txn, await moneyPerms(db, { merchantId: sh.merchantId, riderId: sh.riderId, branchId: sh.destBranchId }));
@@ -358,11 +405,10 @@ export async function addNote(ctx, me, { id, text }) {
 }
 
 /** Sender and receiver are different people, so they can never share a number. */
-function checkNotSenderPhone(senderPhone, receiver) {
-  const key = last10(senderPhone);
-  if (!key) return;
-  assert(last10(receiver.phone) !== key, 'Receiver phone cannot be the same as the sender phone');
-  assert(!nz(receiver.altPhone) || last10(receiver.altPhone) !== key, 'Receiver second phone cannot be the same as the sender phone');
+function checkNotSenderPhone(sender, receiver) {
+  const keys = [sender?.phone, sender?.altPhone].map((p) => last10(nz(p) || '')).filter(Boolean);
+  assert(!keys.includes(last10(receiver.phone)), 'Receiver phone cannot be the same as the sender phone');
+  assert(!nz(receiver.altPhone) || !keys.includes(last10(receiver.altPhone)), 'Receiver second phone cannot be the same as the sender phone');
 }
 
 /** patch: { eta } and/or { receiver: { name, phone, address, landmark } } */
@@ -377,7 +423,7 @@ export async function updateShipment(ctx, me, { id, patch = {} }) {
     const r = patch.receiver;
     for (const k of ['name', 'phone', 'address', 'landmark', 'altPhone']) if (r[k] !== undefined) sh.receiver[k] = nz(r[k]);
     checkPhone(sh.receiver.phone);
-    checkNotSenderPhone(sh.sender?.phone, sh.receiver);
+    checkNotSenderPhone(sh.sender, sh.receiver);
     notes.push('Receiver details edited');
   }
   sh.activity = [...(sh.activity || []), ...notes.map((text) => ({ at: nowISO(), by: me.full_name || 'User', text }))];
@@ -406,7 +452,7 @@ async function syncSavedReceiver(db, sh, oldKey) {
 
 /** Public tracking: only what a receiver may see. */
 export async function track(ctx, { awb }) {
-  const row = await getRowOrNull(ctx.db, T.shipments, String(awb || '').trim().toUpperCase());
+  const row = await getRowOrNull(ctx.db, T.shipments, normalizeCn(awb) || '-');
   if (!row) return { shipment: null };
   const sh = toShipment(row);
   return {
@@ -469,13 +515,16 @@ export async function reconcileDeposit(ctx, me, { depositId }) {
 }
 
 // ---------------------------------------------------------------- payouts
+/** merchantId: a customer account, or the walk-in key of a Retail sender. */
 export async function createPayout(ctx, me, { merchantId, returns = 0 }) {
   const { db } = ctx;
-  const cust = await getRowOrNull(db, T.customers, String(merchantId || ''));
-  assert(cust, 'Customer account not found');
-  if (!(isFinance(me) || (me.role === 'merchant' && cust.profile_id === me.id))) throw new ApiError('You cannot create this payout.', 403);
+  const walkIn = isWalkInKey(merchantId);
+  const cust = walkIn ? null : await getRowOrNull(db, T.customers, String(merchantId || ''));
+  assert(walkIn || cust, 'Customer account not found');
+  const payee = walkIn ? String(merchantId) : cust.$id;
+  if (!(isFinance(me) || (me.role === 'merchant' && cust?.profile_id === me.id))) throw new ApiError('You cannot create this payout.', 403);
   // Reconciled COD that is not already in an open payout.
-  const txns = (await listAll(db, T.codTxns, [Query.equal('merchant_id', cust.$id), Query.equal('status', 'Reconciled')])).filter((t) => !t.payout_id);
+  const txns = (await listAll(db, T.codTxns, [Query.equal('merchant_id', payee), Query.equal('status', 'Reconciled')])).filter((t) => !t.payout_id);
   if (!txns.length) return { payout: null };
   const ships = {};
   for (const t of txns) ships[t.shipment_id] = await loadShipment(ctx, t.shipment_id).catch(() => null);
@@ -484,12 +533,12 @@ export async function createPayout(ctx, me, { merchantId, returns = 0 }) {
   const codFee = Math.round(sum(txns, (t) => { const x = ships[t.shipment_id]; return x ? toPKR(x.charges.codFee, x.currency) : 0; }));
   const ret = Math.max(Number(returns) || 0, 0);
   // Withholding income tax set on the account is taken from the COD collected.
-  const wht = Math.round((gross * (Number(cust.wht_pct) || 0)) / 100);
+  const wht = Math.round((gross * (Number(cust?.wht_pct) || 0)) / 100);
   const po = {
-    batch: `BATCH-${nowISO().slice(2, 10).replace(/-/g, '')}`, merchant_id: cust.$id, txn_ids: JSON.stringify(txns.map((t) => t.$id)), shipments: txns.length,
+    batch: `BATCH-${nowISO().slice(2, 10).replace(/-/g, '')}`, merchant_id: payee, txn_ids: JSON.stringify(txns.map((t) => t.$id)), shipments: txns.length,
     gross, shipping, cod_fee: codFee, returns: ret, wht, net: gross - shipping - codFee - ret - wht, status: 'Pending', paid_at: null, reference: null,
   };
-  const row = await createRow(db, T.payouts, po, await moneyPerms(db, { merchantId: cust.$id, branchId: cust.branch_id }), ID.unique());
+  const row = await createRow(db, T.payouts, po, await moneyPerms(db, { merchantId: cust?.$id, branchId: cust ? cust.branch_id : ships[txns[0].shipment_id]?.originBranchId }), ID.unique());
   const codTransactions = [];
   for (const t of txns) codTransactions.push(toTxn(await updateRow(db, T.codTxns, t.$id, { payout_id: row.$id })));
   return { payout: toPayout(row), codTransactions };

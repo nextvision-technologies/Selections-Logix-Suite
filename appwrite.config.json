@@ -93,6 +93,34 @@
       ]
     },
     {
+      "$id": "employees",
+      "databaseId": "logix",
+      "name": "employees",
+      "enabled": true,
+      "rowSecurity": true,
+      "$permissions": [],
+      "columns": [
+        { "key": "employee_code", "type": "varchar", "size": 20, "required": true, "array": false },
+        { "key": "profile_id", "type": "varchar", "size": 36, "required": false, "array": false },
+        { "key": "full_name", "type": "varchar", "size": 80, "required": true, "array": false },
+        { "key": "phone", "type": "varchar", "size": 20, "required": true, "array": false },
+        { "key": "email", "type": "varchar", "size": 254, "required": false, "array": false },
+        { "key": "cnic", "type": "varchar", "size": 15, "required": false, "array": false },
+        { "key": "address", "type": "varchar", "size": 250, "required": false, "array": false },
+        { "key": "branch_id", "type": "varchar", "size": 10, "required": false, "array": false },
+        { "key": "designation", "type": "varchar", "size": 60, "required": false, "array": false },
+        { "key": "department", "type": "varchar", "size": 60, "required": false, "array": false },
+        { "key": "joining_date", "type": "varchar", "size": 10, "required": false, "array": false },
+        { "key": "shift", "type": "string", "format": "enum", "elements": ["Morning", "Evening", "Night", "General"], "required": false, "array": false },
+        { "key": "salary", "type": "double", "required": false, "array": false },
+        { "key": "emergency_contact_name", "type": "varchar", "size": 80, "required": false, "array": false },
+        { "key": "emergency_contact_phone", "type": "varchar", "size": 20, "required": false, "array": false }
+      ],
+      "indexes": [
+        { "key": "employee_code_unique", "type": "unique", "columns": ["employee_code"], "orders": ["ASC"] }
+      ]
+    },
+    {
       "$id": "riders",
       "databaseId": "logix",
       "name": "riders",

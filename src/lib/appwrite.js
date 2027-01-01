@@ -18,6 +18,7 @@ export const T = {
   banks: 'banks',
   profiles: 'profiles',
   staff: 'staff_details',
+  employees: 'employees',
   riders: 'riders',
   customers: 'customers',
   pickups: 'customer_pickup_addresses',

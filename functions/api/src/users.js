@@ -7,7 +7,7 @@ import {
 } from './context.js';
 import { PASSWORD_RULE, assert, checkCnic, checkPhone, isEmail, nz, num, strongPassword } from './validate.js';
 
-function pickStaff(s = {}) {
+export function pickStaff(s = {}) {
   return {
     employee_code: nz(s.employee_code), designation: nz(s.designation), department: nz(s.department), joining_date: nz(s.joining_date),
     shift: nz(s.shift), salary: s.salary === '' || s.salary == null ? null : num(s.salary, null),
@@ -52,13 +52,21 @@ export async function createUser(ctx, me, b) {
   assert(ROLES.includes(role), 'Choose a valid role');
   assert(isEmail(email), 'Enter a valid email address');
   assert(strongPassword(b.password), PASSWORD_RULE);
-  const fullName = nz(b.full_name);
+  // Staff logins are made from an employee record; its saved details are used, not the request's.
+  let employee = null;
+  if (STAFF_ROLES.includes(role)) {
+    employee = b.employee_id ? await getRowOrNull(db, T.employees, b.employee_id) : null;
+    assert(employee, 'Employee not found. Add the employee first, then enter the employee code.');
+    assert(!(employee.profile_id && await getRowOrNull(db, T.profiles, employee.profile_id)), 'This employee already has a login');
+  }
+  const person = employee || b;
+  const fullName = nz(person.full_name);
   assert(fullName, 'Full name is required');
-  const branchId = nz(b.branch_id);
+  const branchId = role === 'super_admin' ? null : nz(person.branch_id);
   assert(!BRANCH_ROLES.includes(role) || branchId, 'Branch is required for this role');
   assert(role !== 'merchant' || b.customer_id, 'Pick the customer account this login belongs to');
-  const phone = nz(b.phone);
-  const cnic = nz(b.cnic);
+  const phone = nz(person.phone);
+  const cnic = nz(person.cnic);
   checkPhone(phone);
   checkCnic(cnic);
   if (branchId) await requireBranch(db, branchId);
@@ -83,14 +91,13 @@ export async function createUser(ctx, me, b) {
   // Anything below failing removes the auth user again so a retry starts clean.
   try {
     await setRoleLabel(users, id, role);
-    const profile = { full_name: fullName, email, role, phone, cnic, address: nz(b.address), branch_id: branchId, status: 'Active', created_by: me.id };
+    const profile = { full_name: fullName, email, role, phone, cnic, address: nz(person.address), branch_id: branchId, status: 'Active', created_by: me.id };
     await createRow(db, T.profiles, profile, profilePerms(id, profile), id);
     await syncBranchTeam(ctx, id, role, branchId, null);
 
-    if (STAFF_ROLES.includes(role) && b.staff) {
-      const staff = pickStaff(b.staff);
-      checkPhone(staff.emergency_contact_phone);
-      await createRow(db, T.staff, staff, staffPerms(id, profile), id);
+    if (employee) {
+      await createRow(db, T.staff, pickStaff(employee), staffPerms(id, profile), id);
+      await updateRow(db, T.employees, employee.$id, { profile_id: id });
     }
     if (role === 'rider') {
       const rider = {

@@ -50,7 +50,7 @@ function TrackBox({ dark }) {
       <label htmlFor="home-track" className="sr-only">Tracking number</label>
       <div className="relative flex-1">
         <PackageSearch size={18} className="absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
-        <input id="home-track" className="input !h-12 !border-transparent !ps-10 font-mono !shadow-none" placeholder="Tracking number, e.g. SLX100001" value={code} onChange={(e) => setCode(e.target.value)} />
+        <input id="home-track" className="input !h-12 !border-transparent !ps-10 font-mono !shadow-none" placeholder="Tracking number, e.g. NCL-LHE-311226-0001" value={code} onChange={(e) => setCode(e.target.value)} />
       </div>
       <button type="submit" className="btn-primary !h-12 px-5"><Search size={16} aria-hidden /> Track</button>
     </form>
@@ -58,10 +58,10 @@ function TrackBox({ dark }) {
 }
 
 const SERVICES = [
-  [Truck, 'Courier delivery', 'Same Day, Next Day and Economy delivery between our cities, with a label and tracking number for every parcel.'],
+  [Truck, 'Courier delivery', 'Same Day, Next Day and Standard delivery between our cities, with a label and tracking number for every parcel.'],
   [Banknote, 'Cash on Delivery', 'We collect the payment from your customer at the door and pay it out to you, with a ledger for every rupee.'],
   [Warehouse, 'Full Truck Load', 'A whole truck booked for one load and sent by road, for large or bulk consignments.'],
-  [PackageCheck, 'Cargo', 'Heavy and bulk goods moved Economy by ground, priced by weight.'],
+  [PackageCheck, 'Cargo', 'Heavy and bulk goods moved by Standard ground service, priced by weight.'],
   [Globe2, 'Pakistan to UAE', 'Cross-border shipments to Dubai and Sharjah, tracked end to end.'],
   [ShieldCheck, 'Business portal', 'Your own login to book, bulk-import, print labels, track parcels and see COD payouts.'],
 ];
@@ -296,7 +296,7 @@ export function PublicContact() {
                 <label htmlFor="c-topic" className="label">Topic</label>
                 <select id="c-topic" className="input" value={form.topic} onChange={set('topic')}>{TOPICS.map((t) => <option key={t}>{t}</option>)}</select>
               </div>
-              {form.topic === 'Parcel enquiry' && field('awb', 'Tracking number', { placeholder: 'e.g. SLX100001', full: true })}
+              {form.topic === 'Parcel enquiry' && field('awb', 'Tracking number', { placeholder: 'e.g. NCL-LHE-311226-0001', full: true })}
               {field('message', 'Message', { required: true, textarea: true, full: true, placeholder: 'How can we help?' })}
             </div>
             <button type="submit" className="btn-primary mt-6 w-full sm:w-auto" disabled={!canSend}><Send size={16} aria-hidden /> {COMPANY.whatsapp ? 'Send on WhatsApp' : 'Send email'}</button>

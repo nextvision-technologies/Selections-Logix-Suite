@@ -97,7 +97,8 @@
 
 @media print {
   html, body { background: #FFFFFF !important; }
-  #root { display: none !important; }
+  /* Dialogs are attached to <body>, so hide everything except the document itself. */
+  body > *:not(#print-root) { display: none !important; }
   #print-root { display: block !important; }
   .print-page { break-after: page; page-break-after: always; }
   .print-page:last-child { break-after: auto; page-break-after: auto; }

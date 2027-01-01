@@ -4,26 +4,26 @@
 // booking is kept as a draft in localStorage.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { RETAIL_BOOK, findReceiver, findReceiverByCnic, listReceivers, senderBook } from '../../lib/api.js';
-import CityOptions from '../../components/CityOptions.jsx';
+import { RETAIL_BOOK, apiNextCn, findReceiver, findReceiverByCnic, listBanks, listReceivers, senderBook } from '../../lib/api.js';
+import CitySelect from '../../components/CitySelect.jsx';
 import ServerErrorBox from '../../components/ServerErrorBox.jsx';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AlertTriangle, Banknote, Building2, CheckCircle2, ChevronLeft, ChevronRight, Copy, CreditCard, Info, Loader2, Pencil, Plus, Printer, Smartphone, Store, Trash2, UserCheck, UserPlus, Wallet } from 'lucide-react';
+import { AlertTriangle, Banknote, Building2, CheckCircle2, ChevronLeft, ChevronRight, Copy, CreditCard, Gift, HandCoins, Info, Loader2, Pencil, Plus, Printer, Store, Trash2, UserCheck, UserPlus, Wallet } from 'lucide-react';
 import clsx from 'clsx';
 import { Card, PageHeader, Stepper } from '../../components/ui/index.jsx';
 import { FieldError } from '../../components/forms/EntityForm.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { useData } from '../../store/dataStore.js';
+import { useActiveBranch } from '../../hooks/useApp.js';
 import { toast } from '../../store/uiStore.js';
-import { CITY_MAP, ZONES } from '../../data/geo.js';
-import { COURIER_NAMES } from '../../data/config.js';
+import { CITY_MAP, ZONES, cnPrefix } from '../../data/geo.js';
 import {
-  ONLINE_CHANNELS, PACKAGING, PAYMENT_METHODS, PRODUCT_TYPES, SERVICES, UNITS,
-  PAYMENT_TERMS, SHIPPING_PLANS, paymentMethodLabel, paymentTerm, paymentTermLabel, shippingPlan, paymentTypeLabel, productTypeLabel, quote, serviceLabel, volumetricWeight,
+  ONLINE_CHANNELS, PACKAGING, PAYMENT_METHODS, PRODUCT_TYPES, SERVICES, UNITS, freeOfCost,
+  SHIPPING_PLANS, paymentMethodLabel, paymentTerm, paymentTermLabel, shippingPlan, paymentTypeLabel, productTypeLabel, quote, serviceLabel, volumetricWeight,
 } from '../../utils/pricing.js';
-import { cleanPhoneInput, isPhone, phoneInputProps, zPhone, zPhoneOptional } from '../../utils/validation.js';
+import { IBAN_MESSAGE, cleanPhoneInput, isBusinessName, isIban, isPhone, normalizeIban, phoneInputProps, zCnicOptional, zPhone, zPhoneOptional } from '../../utils/validation.js';
 import { CNIC_PATTERN, fmtCurrency, formatCnic, maskNationalId, phoneKey, sum, toPKR } from '../../utils/format.js';
 import { LabelPrintModal } from './ShipmentList.jsx';
 
@@ -39,6 +39,12 @@ const schema = z.object({
   sender: z.object({
     name: z.string().trim().min(2, 'Name is required'),
     phone,
+    altPhone: zPhoneOptional(),
+    cnic: zCnicOptional(), // required for Retail (see crossRules)
+    // Retail COD only: the account the COD amount is sent to (required there, see crossRules).
+    bankName: z.string(),
+    accountTitle: z.string().trim().refine((x) => !x || isBusinessName(x), 'Use letters and numbers only (2-100 characters)'),
+    iban: z.string().trim().refine((x) => !x || isIban(x), IBAN_MESSAGE),
     address: z.string().trim().min(5, 'Address is required'),
     city: z.string().min(1, 'City is required'),
   }),
@@ -55,7 +61,6 @@ const schema = z.object({
   productType: z.string().min(1, 'Choose a product type'),
   items: z.array(z.object({
     name: z.string().trim().min(1, 'Product name is required'),
-    sku: z.string().trim().max(40, 'Too long'),
     qty: num().int('Whole number').min(1, 'At least 1'),
     unit: z.string().min(1, 'Choose a unit'),
     value: num().min(0, 'Cannot be negative'),
@@ -66,10 +71,11 @@ const schema = z.object({
   length: z.coerce.number().min(0, 'Cannot be negative').optional(),
   width: z.coerce.number().min(0, 'Cannot be negative').optional(),
   height: z.coerce.number().min(0, 'Cannot be negative').optional(),
+  parts: z.array(z.object({ weight: z.any(), length: z.any(), width: z.any(), height: z.any() })), // checked in crossRules
+  sameParts: z.boolean(),
   declaredValue: z.coerce.number().min(0),
   packaging: z.string(),
   service: z.string().min(1, 'Choose a service'),
-  courier: z.string(),
   paymentType: z.enum(['prepaid', 'cod', 'topay']),
   cod: num('Enter an amount').min(0, 'Cannot be negative'),
   insurance: z.boolean(),
@@ -78,30 +84,43 @@ const schema = z.object({
 });
 
 const STEPS = [
-  { title: 'Sender', desc: 'Who sends it.', fields: ['bookingType', 'merchantId', 'plan', 'payTerm', 'sender.phone', 'sender.name', 'sender.city', 'sender.address'] },
+  { title: 'Sender', desc: 'Who sends it.', fields: ['bookingType', 'merchantId', 'plan', 'payTerm', 'payment.method', 'sender.phone', 'sender.altPhone', 'sender.name', 'sender.cnic', 'sender.city', 'sender.address', 'sender.bankName', 'sender.accountTitle', 'sender.iban'] },
   { title: 'Receiver', desc: 'Phone first: saved receivers fill in.', fields: ['receiver.phone', 'receiver.altPhone', 'receiver.name', 'receiver.cnic', 'receiver.address', 'receiver.landmark', 'receiver.city', 'receiver.zone'] },
   { title: 'Products', desc: 'What is inside and its value.', fields: ['productType', 'items'] },
-  { title: 'Package', desc: 'Pieces, weight and size.', fields: ['pieces', 'weight', 'length', 'width', 'height', 'packaging'] },
-  { title: 'Service', desc: 'Speed and who pays.', fields: ['service', 'paymentType', 'cod', 'insurance', 'courier', 'notes'] },
-  { title: 'Payment', desc: 'How the charges are paid.', fields: ['payment.method', 'payment.channel', 'payment.reference', 'payment.received'] },
+  { title: 'Package', desc: 'Pieces, weight and size.', fields: ['pieces', 'parts', 'weight', 'length', 'width', 'height', 'packaging'] },
+  { title: 'Service', desc: 'Speed and who pays.', fields: ['service', 'paymentType', 'cod', 'insurance', 'notes'] },
+  { title: 'Payment', desc: 'How the charges are paid.', fields: ['payment.channel', 'payment.reference', 'payment.received'] },
   { title: 'Review', desc: 'Check, then confirm.', fields: [] },
 ];
 const LAST = STEPS.length - 1;
 const DUPLICATE_WINDOW = 30 * 60000;
-const DIMS_ABOVE_KG = 1; // parcels heavier than this need length, width and height
+const DIMS_FROM_KG = 1; // parcels of this weight or more need length, width and height
 
-const blankItem = () => ({ name: '', sku: '', qty: 1, unit: 'Pcs', value: 0, hsCode: '' });
+// Standard, the default, is shown first.
+const BOOKING_SERVICES = [...SERVICES].sort((a, b) => Number(b.value === 'economy') - Number(a.value === 'economy'));
+const MAX_PIECES = 50; // more needs the Full Truck Load or Cargo plan
+const SIZES = [['length', 'Length'], ['width', 'Width'], ['height', 'Height']];
+const blankPart = () => ({ weight: '', length: '', width: '', height: '' });
+/** The pieces priced one by one, or null for a single piece or a truck / cargo load.
+ *  With "same details" ticked, every piece is a copy of the first. */
+const activeParts = (v) => {
+  const n = Number(v.pieces);
+  if (!(n > 1 && n <= MAX_PIECES) || !Number.isInteger(n) || shippingPlan(v.plan)?.heavy) return null;
+  return Array.from({ length: n }, (_, i) => v.parts?.[v.sameParts ? 0 : i] || blankPart());
+};
+const BANK_KEYS = ['bankName', 'accountTitle', 'iban'];
+const blankItem = () => ({ name: '', qty: 1, unit: 'Pcs', value: 0, hsCode: '' });
 const blank = (merchantId = '', bookingType = 'retail') => ({
   bookingType,
   merchantId,
   plan: '',
   payTerm: '',
-  sender: { name: '', phone: '', address: '', city: '' },
+  sender: { name: '', phone: '', altPhone: '', cnic: '', address: '', city: '', bankName: '', accountTitle: '', iban: '' },
   receiver: { phone: '', altPhone: '', name: '', cnic: '', address: '', landmark: '', city: '', zone: '' },
   productType: 'parcel',
   items: [blankItem()],
-  pieces: 1, weight: 0.5, length: '', width: '', height: '', declaredValue: 0, packaging: 'none',
-  service: 'next-day', courier: COURIER_NAMES[0], paymentType: 'prepaid', cod: 0, insurance: false, notes: '',
+  pieces: 1, weight: 0.5, length: '', width: '', height: '', parts: [], sameParts: false, declaredValue: 0, packaging: 'none',
+  service: 'economy', paymentType: 'prepaid', cod: 0, insurance: false, notes: '',
   payment: { method: '', channel: '', reference: '', received: '' },
 });
 
@@ -141,15 +160,21 @@ function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, rena
   const out = [];
   const add = (step, path, message) => out.push({ step, path, message });
   if (v.bookingType !== 'retail' && !v.merchantId) add(0, 'merchantId', 'Choose the corporate customer account');
-  if (v.bookingType === 'retail' && v.paymentType !== 'prepaid') add(4, 'paymentType', 'Retail bookings are paid at the counter');
+  if (v.bookingType === 'retail' && !v.sender.cnic) add(0, 'sender.cnic', 'CNIC is required');
+  if (v.bookingType === 'retail' && v.paymentType === 'cod') {
+    if (!v.sender.bankName) add(0, 'sender.bankName', 'Choose the bank');
+    if (!v.sender.accountTitle.trim()) add(0, 'sender.accountTitle', 'Account title is required');
+    if (!v.sender.iban) add(0, 'sender.iban', 'IBAN is required');
+  }
   if (v.receiver.cnic && !CNIC_PATTERN.test(v.receiver.cnic)) add(1, 'receiver.cnic', 'Enter a Pakistani CNIC as 35202-1234567-1 (13 digits)');
   if (v.receiver.zone && !(ZONES[v.receiver.city] || []).some((z) => z.value === v.receiver.zone)) add(1, 'receiver.zone', 'Choose a zone in this city');
   if (!v.receiver.zone && (ZONES[v.receiver.city] || []).length) add(1, 'receiver.zone', 'Zone is required');
   if (v.receiver.altPhone && phoneKey(v.receiver.altPhone) === phoneKey(v.receiver.phone)) add(1, 'receiver.altPhone', 'Second number must be different from the first');
   // Sender and receiver are different people, so they can never share a number.
-  const senderKey = phoneKey(v.sender.phone);
-  if (senderKey && phoneKey(v.receiver.phone) === senderKey) add(1, 'receiver.phone', 'Receiver phone cannot be the same as the sender phone');
-  if (senderKey && v.receiver.altPhone && phoneKey(v.receiver.altPhone) === senderKey) add(1, 'receiver.altPhone', 'Second number cannot be the same as the sender phone');
+  if (v.sender.altPhone && phoneKey(v.sender.altPhone) === phoneKey(v.sender.phone)) add(0, 'sender.altPhone', 'Second number must be different from the first');
+  const senderKeys = [v.sender.phone, v.sender.altPhone].filter(Boolean).map((p) => phoneKey(p));
+  if (senderKeys.includes(phoneKey(v.receiver.phone))) add(1, 'receiver.phone', 'Receiver phone cannot be the same as the sender phone');
+  if (v.receiver.altPhone && senderKeys.includes(phoneKey(v.receiver.altPhone))) add(1, 'receiver.altPhone', 'Second number cannot be the same as the sender phone');
   if (saved && !renameOk && v.receiver.name && sameName(v.receiver.name, saved.name) === false) {
     add(1, 'receiver.name', `${saved.phone} is already saved for "${saved.name}". Use the saved details, or choose "Update saved name".`);
   }
@@ -163,24 +188,29 @@ function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, rena
   else if (v.insurance && !(Number(v.declaredValue) > 0)) add(4, 'insurance', 'Insurance needs a declared value. Add product prices first.');
   if (v.paymentType === 'cod' && !(Number(v.cod) > 0)) add(4, 'cod', 'Enter the amount the rider should collect');
   // Parcels stay within courier limits; heavier loads need the Full Truck Load or Cargo plan.
-  if (Number(v.weight) > DIMS_ABOVE_KG) {
-    [['length', 'Length'], ['width', 'Width'], ['height', 'Height']].forEach(([k, label]) => {
-      if (!(Number(v[k]) > 0)) add(3, k, `${label} is required for parcels over ${DIMS_ABOVE_KG} kg`);
+  const parts = activeParts(v);
+  (v.sameParts ? parts?.slice(0, 1) : parts)?.forEach((p, i) => {
+    if (!(Number(p.weight) > 0)) add(3, `parts.${i}.weight`, 'Weight is required');
+    SIZES.forEach(([k, label]) => { if (!(Number(p[k]) > 0)) add(3, `parts.${i}.${k}`, `${label} is required`); });
+  });
+  if (!parts && Number(v.weight) >= DIMS_FROM_KG) {
+    SIZES.forEach(([k, label]) => {
+      if (!(Number(v[k]) > 0)) add(3, k, `${label} is required for parcels of ${DIMS_FROM_KG} kg or more`);
     });
   }
   if (!shippingPlan(v.plan)?.heavy) {
     if (Number(v.weight) > 1000) add(3, 'weight', 'Over 1000 kg needs the Full Truck Load or Cargo plan');
-    if (Number(v.pieces) > 50) add(3, 'pieces', 'More than 50 pieces needs the Full Truck Load or Cargo plan');
+    if (Number(v.pieces) > MAX_PIECES) add(3, 'pieces', `More than ${MAX_PIECES} pieces needs the Full Truck Load or Cargo plan`);
   }
 
   if (v.paymentType !== 'topay') {
     const { method, channel, reference, received } = v.payment;
-    if (!method) add(5, 'payment.method', 'Choose how the charges are paid');
+    if (!method) add(0, 'payment.method', 'Choose the payment type');
     if (method === 'cash' && !(Number(received) >= due)) add(5, 'payment.received', `Received amount must be at least ${fmtCurrency(due, currency)}`);
     if (method === 'online' && !channel) add(5, 'payment.channel', 'Choose the payment channel');
     if (method === 'online' && reference.length < 4) add(5, 'payment.reference', 'Enter the transaction ID');
-    if (method === 'credit' && credit.available < duePKR) add(5, 'payment.method', 'Not enough credit available on this account');
-    if (method === 'cod-deduct' && Number(v.cod) < due) add(5, 'payment.method', 'COD amount is less than the charges, so they cannot be deducted');
+    if (method === 'credit' && credit.available < duePKR) add(0, 'payment.method', 'Not enough credit available on this account');
+    if (method === 'cod-deduct' && Number(v.cod) > 0 && Number(v.cod) < due) add(4, 'cod', 'COD amount is less than the charges, so they cannot be deducted');
   }
   return out;
 }
@@ -239,23 +269,57 @@ function ContactSuggestions({ rows, digits, typed, label, onPick }) {
 }
 
 /** Sender details, phone first: typing it shows saved senders to reuse. */
-function SenderForm({ register, errors, phoneHint, suggestions, digits, typed, onPick }) {
-  const cityErr = errors.sender?.city;
+function SenderForm({ register, control, errors, phoneHint, suggestions, digits, typed, onPick, branchCity, showAlt, onToggleAlt, cnicRequired }) {
   return (
     <div className="space-y-4">
-      <Field label="Phone" name="sender.phone" register={register} errors={errors} required {...phoneInputProps} autoComplete="off" format={cleanPhoneInput} hint={phoneHint} className="sm:max-w-sm" />
+      <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+        <Field label="Phone" name="sender.phone" register={register} errors={errors} required {...phoneInputProps} autoComplete="off" format={cleanPhoneInput} hint={phoneHint} />
+        {showAlt && <Field label="Second phone" name="sender.altPhone" register={register} errors={errors} {...phoneInputProps} autoComplete="off" placeholder="Sender's other number, e.g. 0321 7654321" format={cleanPhoneInput} />}
+        <label className="flex items-center gap-2 text-sm sm:col-span-2">
+          <input type="checkbox" className="h-4 w-4 accent-primary-hover" checked={showAlt} onChange={(e) => onToggleAlt(e.target.checked)} />
+          Sender has a second phone number
+        </label>
+      </div>
       <ContactSuggestions rows={suggestions} digits={digits} typed={typed} label="sender" onPick={onPick} />
       <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
         <Field label="Name" name="sender.name" register={register} errors={errors} required placeholder="Sender or business name, e.g. Zaryab Fashion" maxLength={80} />
-        <Field label="City" name="sender.city" register={register} errors={errors} required>
-          <select id="sender.city" className={clsx('input', cityErr && 'input-error')} {...register('sender.city')}>
-            <option value="">Select...</option>
-            <CityOptions />
-          </select>
+        <Field
+          label="CNIC"
+          name="sender.cnic"
+          register={register}
+          format={formatCnic}
+          errors={errors}
+          required={cnicRequired}
+          inputMode="numeric"
+          placeholder="35202-1234567-1"
+          hint="Pakistani CNIC, 13 digits. Dashes are added as you type"
+        />
+        <Field label="City" name="sender.city" register={register} errors={errors} required className="sm:col-span-2">
+          <CitySelect name="sender.city" control={control} nearCity={branchCity} />
         </Field>
         <Field label="Address" name="sender.address" register={register} errors={errors} required placeholder="Pickup address: shop / warehouse, street, area" maxLength={250} className="sm:col-span-2" />
       </div>
     </div>
+  );
+}
+
+/** Retail COD: the walk-in sender's account the COD amount is sent to. */
+function SenderBankForm({ register, errors, banks, bankName }) {
+  return (
+    <fieldset>
+      <legend className="label">Bank details for the COD amount</legend>
+      <div className="grid gap-x-4 gap-y-3 rounded-lg bg-surface p-2 sm:grid-cols-2">
+        <Field label="Bank name" name="sender.bankName" register={register} errors={errors} required>
+          {/* Controlled so a filled-in bank still shows once the list has loaded. */}
+          <select id="sender.bankName" className={clsx('input', errors.sender?.bankName && 'input-error')} {...register('sender.bankName')} value={bankName}>
+            <option value="">Select bank...</option>
+            {[...new Set([...(bankName ? [bankName] : []), ...banks])].map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
+        </Field>
+        <Field label="Account title" name="sender.accountTitle" register={register} errors={errors} required placeholder="Name on the bank account" maxLength={100} autoComplete="off" />
+        <Field label="IBAN" name="sender.iban" register={register} errors={errors} required placeholder="PK36SCBL0000001123456702" maxLength={42} autoComplete="off" format={normalizeIban} className="sm:col-span-2" />
+      </div>
+    </fieldset>
   );
 }
 
@@ -265,7 +329,7 @@ function ChoiceCard({ name, value, register, checked, disabled, title, hint, ext
     <label className={clsx(
       'choice-card flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ink',
       checked ? 'border-primary-hover bg-primary-light' : 'border-line hover:border-gray-400',
-      disabled && 'cursor-not-allowed opacity-40 hover:border-line',
+      disabled && 'cursor-not-allowed opacity-50 blur-[1px] hover:border-line',
     )}
     >
       <input type="radio" value={value} disabled={disabled} className="sr-only" {...register(name)} />
@@ -361,13 +425,52 @@ function PriceLine({ label, value, currency, bold }) {
   );
 }
 
-const METHOD_ICONS = { cash: Banknote, online: Smartphone, credit: CreditCard, 'cod-deduct': Wallet };
+// What staff pick at booking. `term` is the matching payment type on a customer account. Cash pays the
+// charges now (Debit), as hand cash or as an online transfer (payment method "online" with its channel).
+const PAY_CHOICES = [
+  { value: 'cash', label: 'Cash', term: 'debit', icon: Banknote },
+  { value: 'cod', label: 'COD', term: 'cod', icon: Wallet },
+  { value: 'topay', label: 'To Pay', term: 'topay', icon: HandCoins },
+  { value: 'credit', label: 'Credit', term: 'credit', icon: CreditCard, corporateOnly: true },
+  { value: 'foc', label: 'FOC', icon: Gift, retailOnly: true }, // free of cost: every charge is waived
+];
+const payChoiceOf = ({ paymentType, payment }) => {
+  if (paymentType !== 'prepaid') return paymentType;
+  return payment.method === 'online' ? 'cash' : payment.method; // 'cash', 'credit', 'foc' or '' when nothing is chosen yet
+};
+
+/** Cash (hand cash / online transfer), COD, To Pay, Credit. `disabled` maps a choice to the reason it is off. */
+function PaymentTypePicker({ choices, value, transfer, disabled, handCash, onPick, error }) {
+  const cls = (on, off) => clsx('flex items-center justify-center gap-1.5 rounded-lg border px-1.5 py-2 text-sm font-semibold', on ? 'border-primary-hover bg-primary-light' : 'border-line', off ? 'cursor-not-allowed border-dashed bg-surface opacity-50' : !on && 'hover:bg-surface');
+  return (
+    <fieldset>
+      <legend className="label">Payment type<span className="text-danger"> *</span></legend>
+      <div className={clsx('grid gap-2', choices.length > 3 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3')}>
+        {choices.map(({ value: c, label, icon: Icon }) => (
+          <button key={c} type="button" data-pay={c} aria-pressed={value === c} disabled={!!disabled[c]} title={disabled[c] || undefined} className={cls(value === c, disabled[c])} onClick={() => onPick(c === 'cash' && !handCash ? 'transfer' : c)}>
+            <Icon size={15} className="shrink-0" aria-hidden /> <span className="whitespace-nowrap">{label}</span>
+          </button>
+        ))}
+      </div>
+      {value === 'cash' && (
+        <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg bg-surface p-2" role="group" aria-label="Cash paid by">
+          {handCash && <button type="button" data-pay="hand" aria-pressed={!transfer} className={clsx(cls(!transfer), transfer && 'bg-white')} onClick={() => onPick('cash')}>Hand cash</button>}
+          <button type="button" data-pay="transfer" aria-pressed={transfer} className={clsx(cls(transfer), !transfer && 'bg-white')} onClick={() => onPick('transfer')}>Online transfer</button>
+        </div>
+      )}
+      <FieldError message={error} />
+    </fieldset>
+  );
+}
 
 export function CreateShipment() {
   const navigate = useNavigate();
   const user = useAuth((s) => s.user);
-  const { merchants, shipments, rateCard, merchantOverrides, createShipment } = useData();
+  const { merchants, branches, shipments, rateCard, merchantOverrides, createShipment } = useData();
   const isMerchant = user.role === 'merchant';
+  // City of the branch being worked in; none for a merchant or when "All branches" is selected.
+  const activeBranch = useActiveBranch();
+  const branchCity = (!isMerchant && branches.find((b) => b.id === activeBranch)?.city) || '';
   const canAddCustomer = ['super_admin', 'branch_manager'].includes(user.role);
   const [params, setParams] = useSearchParams();
   // Opens the customer form; saving it comes back here with the new customer selected.
@@ -385,6 +488,7 @@ export function CreateShipment() {
   const [cnicClash, setCnicClash] = useState(null); // another saved receiver with this CNIC
   const filledFrom = useRef(null); // id of the saved receiver the fields were filled from
   const [hasAlt, setHasAlt] = useState(false);
+  const [senderHasAlt, setSenderHasAlt] = useState(false);
   // One page (all sections side by side, landscape) or the step-by-step wizard. Remembered per browser.
   const [onePage, setOnePage] = useState(() => { try { return localStorage.getItem('ncl-booking-layout') !== 'steps'; } catch { return true; } });
   const chooseLayout = (one) => { setOnePage(one); try { localStorage.setItem('ncl-booking-layout', one ? 'page' : 'steps'); } catch { /* private mode */ } };
@@ -397,7 +501,7 @@ export function CreateShipment() {
   } = useForm({
     resolver: zodResolver(schema),
     // Staff start on Retail (walk-in); a merchant always books on their own account.
-    defaultValues: { ...blank('', isMerchant ? 'corporate' : 'retail'), ...(draft?.values || {}), ...(isMerchant ? { bookingType: 'corporate' } : {}) },
+    defaultValues: { ...blank('', isMerchant ? 'corporate' : 'retail'), ...(draft?.values || {}), sender: { ...blank().sender, ...draft?.values?.sender }, ...(isMerchant ? { bookingType: 'corporate' } : {}) },
     mode: 'onChange',
   });
   const { fields, append, insert, remove } = useFieldArray({ control, name: 'items' });
@@ -413,16 +517,12 @@ export function CreateShipment() {
   const merchant = merchants.find((m) => m.id === merchantId);
   const type = PRODUCT_TYPES.find((p) => p.value === v.productType) || {};
   const plans = (merchant?.shippingPlans || []).map(shippingPlan).filter(Boolean);
-  const activePlan = plans.length ? shippingPlan(v.plan) : null;
   const terms = (merchant?.paymentTypes || []).map(paymentTerm).filter(Boolean);
   const activeTerm = terms.length ? paymentTerm(v.payTerm) : null;
 
-  // The customer's shipping plan decides the service (Full Truck Load and Cargo go Economy);
-  // the payment type comes from the payment types allowed on the account.
+  // The payment type comes from the payment types allowed on the account.
   const applyPlan = (value) => {
     setValue('plan', value || '');
-    const pl = shippingPlan(value);
-    if (pl?.service) setValue('service', pl.service);
   };
   const applyTerm = (value) => {
     setValue('payTerm', value || '');
@@ -430,6 +530,19 @@ export function CreateShipment() {
     if (!t) return;
     setValue('paymentType', t.paymentType, { shouldValidate: true });
     setValue('payment.method', t.method || '');
+  };
+  // One pick sets the payment type, the account's payment type and how the charges are paid.
+  const pickPayment = (choice) => {
+    const c = PAY_CHOICES.find((x) => x.value === (choice === 'transfer' ? 'cash' : choice));
+    const t = c.value === 'foc' ? { paymentType: 'prepaid', method: 'foc' } : paymentTerm(c.term);
+    const method = t.method || { cash: 'cash', transfer: 'online' }[choice] || '';
+    if (!retail) setValue('payTerm', c.term, { shouldDirty: true });
+    setValue('paymentType', t.paymentType, { shouldDirty: true, shouldValidate: true });
+    setValue('payment.channel', '');
+    setValue('payment.reference', '');
+    setValue('payment.received', '');
+    if (choice !== 'cod') BANK_KEYS.forEach((k) => setValue(`sender.${k}`, '', { shouldValidate: true })); // only asked for COD
+    setValue('payment.method', method, { shouldDirty: true, shouldValidate: true });
   };
 
   // Picking a merchant fills the sender from their default pickup location and applies their plan.
@@ -439,6 +552,9 @@ export function CreateShipment() {
     if (!m) return;
     setValue('sender.name', m.name, { shouldValidate: true });
     setValue('sender.phone', m.phone, { shouldValidate: true });
+    // These belong to the previous sender, not to this account.
+    setValue('sender.altPhone', '');
+    setValue('sender.cnic', '');
     setValue('sender.address', m.pickups[0]?.address || m.address, { shouldValidate: true });
     setValue('sender.city', m.city, { shouldValidate: true });
     applyPlan(m.shippingPlans?.[0]);
@@ -452,9 +568,11 @@ export function CreateShipment() {
     setValue('merchantId', '');
     setValue('plan', '');
     setValue('payTerm', '');
-    ['name', 'phone', 'address', 'city'].forEach((k) => setValue(`sender.${k}`, ''));
+    ['name', 'phone', 'altPhone', 'cnic', 'address', 'city', ...BANK_KEYS].forEach((k) => setValue(`sender.${k}`, ''));
+    setSenderHasAlt(false);
     setValue('paymentType', 'prepaid');
     setValue('payment.method', '');
+    setValue('payment.channel', '');
   };
   // Back from "Add new customer": select the customer just created once it has loaded.
   const newCustomerId = params.get('customer');
@@ -482,8 +600,31 @@ export function CreateShipment() {
     // eslint-disable-next-line
   }, [merchant?.id, planKey]);
 
-  // Size is only asked above 1 kg; clear hidden values so they cannot change the price.
-  const lightParcel = !(Number(v.weight) > DIMS_ABOVE_KG);
+  // Two or more pieces: each has its own weight and size, and the total weight is their sum.
+  const parts = activeParts(v);
+  const partsKey = JSON.stringify(parts);
+  const wasMulti = useRef(!!parts);
+  useEffect(() => {
+    if (parts) {
+      const rows = [...(getValues('parts') || [])];
+      // The first piece starts from what was typed for the single piece.
+      if (!wasMulti.current) rows[0] = Object.fromEntries(['weight', 'length', 'width', 'height'].map((k) => [k, String(getValues(k) ?? '')]));
+      if (!wasMulti.current || rows.length < parts.length) {
+        while (rows.length < parts.length) rows.push(blankPart());
+        setValue('parts', rows);
+      }
+      SIZES.forEach(([k]) => { if (getValues(k)) setValue(k, ''); });
+      const total = Math.round(sum(activeParts({ ...getValues(), parts: rows }), (p) => Number(p.weight) || 0) * 1000) / 1000;
+      if (Number(getValues('weight')) !== total) setValue('weight', total, { shouldValidate: true });
+    } else if (wasMulti.current && getValues('parts.0')) {
+      ['weight', 'length', 'width', 'height'].forEach((k) => setValue(k, k === 'weight' || Number(getValues('parts.0.weight')) >= DIMS_FROM_KG ? getValues(`parts.0.${k}`) : '', { shouldValidate: k === 'weight' }));
+    }
+    wasMulti.current = !!parts;
+    // eslint-disable-next-line
+  }, [partsKey]);
+
+  // Size is only asked from 1 kg; clear hidden values so they cannot change the price.
+  const lightParcel = !(Number(v.weight) >= DIMS_FROM_KG);
   useEffect(() => {
     if (!lightParcel) return;
     ['length', 'width', 'height'].forEach((k) => { if (getValues(k) !== '' && getValues(k) != null) setValue(k, ''); });
@@ -504,18 +645,32 @@ export function CreateShipment() {
   const currency = destInfo?.currency || 'PKR';
   const zones = ZONES[destCity] || [];
 
-  // Keep the service valid for the lane: a cross-border lane is always International.
+  // The service is not chosen by hand: Standard, except cross-border (International) and food, which
+  // may only go Same Day or Next Day. The other buttons are locked.
+  const autoService = crossBorder ? 'international' : type.perishable ? 'next-day' : 'economy';
   useEffect(() => {
-    if (crossBorder && v.service !== 'international') setValue('service', 'international');
-    if (!crossBorder && v.service === 'international') setValue('service', 'next-day');
+    if (v.service !== autoService) setValue('service', autoService, { shouldValidate: true });
     // eslint-disable-next-line
-  }, [crossBorder]);
+  }, [autoService, v.service]);
 
-  // A zone belongs to a city, so changing the city clears a zone that no longer fits.
+  // The sender starts in the branch's own city, and follows the branch until another city is chosen.
+  const autoCity = useRef('');
   useEffect(() => {
-    if (v.receiver.zone && !zones.some((z) => z.value === v.receiver.zone)) setValue('receiver.zone', '');
+    if (!branchCity || (originCity && originCity !== autoCity.current)) return;
+    autoCity.current = branchCity;
+    if (originCity !== branchCity) setValue('sender.city', branchCity, { shouldValidate: true });
     // eslint-disable-next-line
-  }, [destCity]);
+  }, [branchCity, originCity]);
+
+  // A zone belongs to a city: choosing the city fills it with the zone whose area is named in the
+  // address, else the city's first zone (Central). It can be changed by hand.
+  useEffect(() => {
+    if (zones.some((z) => z.value === v.receiver.zone)) return;
+    const address = (v.receiver.address || '').toLowerCase();
+    const zone = zones.find((z) => z.areas.split(', ').some((a) => address.includes(a.toLowerCase()))) || zones[0];
+    if (zone || v.receiver.zone) setValue('receiver.zone', zone?.value || '', { shouldValidate: true });
+    // eslint-disable-next-line
+  }, [destCity, v.receiver.zone]);
 
   // COD amount only exists for COD bookings; it starts at the goods value.
   useEffect(() => {
@@ -528,15 +683,16 @@ export function CreateShipment() {
     ...(merchantOverrides.find((o) => o.merchantId === merchantId) || { discountPct: merchant?.discountPct }),
     customRates: merchant?.customRates || null, fuelPct: merchant?.fuelPct ?? null, taxPct: merchant?.salesTaxPct ?? null,
   };
-  const quoteFor = (service) => quote({
-    originCity, destCity, service, weight: v.weight, length: v.length, width: v.width, height: v.height, plan: v.plan,
+  const foc = retail && v.paymentType === 'prepaid' && v.payment.method === 'foc';
+  const charged = (price) => (foc && price ? freeOfCost(price) : price);
+  const quoteFor = (service) => charged(quote({
+    originCity, destCity, service, weight: v.weight, length: v.length, width: v.width, height: v.height, plan: v.plan, parts,
     cod: v.cod, declaredValue: v.declaredValue, insurance: v.insurance, packaging: v.packaging, currency,
-  }, rateCard, override);
-  const quoteKey = JSON.stringify([originCity, destCity, v.service, v.weight, v.length, v.width, v.height, v.cod, v.declaredValue, v.insurance, v.packaging, currency, override?.discountPct, override.customRates, override.fuelPct, override.taxPct, v.plan]);
+  }, rateCard, override));
+  const quoteKey = JSON.stringify([originCity, destCity, v.service, v.weight, v.length, v.width, v.height, v.cod, v.declaredValue, v.insurance, v.packaging, currency, override?.discountPct, override.customRates, override.fuelPct, override.taxPct, v.plan, foc, parts]);
   // eslint-disable-next-line
   const q = useMemo(() => (originCity && destCity ? quoteFor(v.service) : null), [quoteKey, rateCard]);
   // eslint-disable-next-line
-  const servicePrices = useMemo(() => (originCity && destCity ? Object.fromEntries(SERVICES.map((s) => [s.value, quoteFor(s.value).total])) : {}), [quoteKey, rateCard]);
 
   const due = q?.total || 0;
   const duePKR = toPKR(due, currency);
@@ -548,7 +704,8 @@ export function CreateShipment() {
   // Cash is only taken at a counter, and COD deduction only exists on COD bookings.
   // The account's payment type narrows the choice: COD deducts, Credit bills the account, Debit pays now.
   const methods = PAYMENT_METHODS.filter((m) => {
-    if (retail) return ['cash', 'online'].includes(m.value);
+    if (retail) return (v.paymentType === 'cod' ? ['cod-deduct'] : ['cash', 'online', 'foc']).includes(m.value);
+    if (m.value === 'foc') return false;
     if (activeTerm?.method) return m.value === activeTerm.method;
     if (activeTerm?.methods && !activeTerm.methods.includes(m.value)) return false;
     return (m.value !== 'cash' || !isMerchant) && (m.value !== 'cod-deduct' || v.paymentType === 'cod');
@@ -645,11 +802,34 @@ export function CreateShipment() {
     : [];
   const pickSender = (rec) => {
     setValue('sender.phone', rec.phone, { shouldValidate: true, shouldDirty: true });
+    setValue('sender.altPhone', rec.alt_phone || '', { shouldValidate: true, shouldDirty: true });
+    setValue('sender.cnic', rec.cnic || '', { shouldValidate: true, shouldDirty: true });
     setValue('sender.name', rec.name, { shouldValidate: true, shouldDirty: true });
     setValue('sender.address', rec.address, { shouldValidate: true, shouldDirty: true });
     setValue('sender.city', rec.city, { shouldValidate: true, shouldDirty: true });
     toast.success(`Saved sender ${rec.name} filled in`);
   };
+  // Retail COD: the bank list, and a returning sender's account from their last COD parcel.
+  const needsBank = retail && v.paymentType === 'cod';
+  const [banks, setBanks] = useState([]);
+  useEffect(() => {
+    if (needsBank && !banks.length) listBanks().then((rows) => setBanks(rows.map((b) => b.name))).catch((e) => toast.error(`Bank list: ${e.message}`));
+    // eslint-disable-next-line
+  }, [needsBank]);
+  const bankFrom = useRef(null); // phone and IBAN the account was filled in from
+  const senderPhoneKey = isPhone(senderPhone) ? phoneKey(senderPhone) : '';
+  useEffect(() => {
+    if (!needsBank) { bankFrom.current = null; return; }
+    // Another sender now: never leave the previous person's account behind.
+    if (bankFrom.current && bankFrom.current.phone !== senderPhoneKey && getValues('sender.iban') === bankFrom.current.iban) BANK_KEYS.forEach((k) => setValue(`sender.${k}`, ''));
+    if (!senderPhoneKey || BANK_KEYS.some((k) => getValues(`sender.${k}`))) return;
+    const last = shipments.filter((x) => x.sender?.iban && phoneKey(x.sender.phone) === senderPhoneKey).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+    if (!last) return;
+    BANK_KEYS.forEach((k) => setValue(`sender.${k}`, last.sender[k] || '', { shouldValidate: true, shouldDirty: true }));
+    bankFrom.current = { phone: senderPhoneKey, iban: last.sender.iban };
+    toast.info('Bank details filled in from the last COD parcel. Confirm them with the sender.');
+    // eslint-disable-next-line
+  }, [needsBank, senderPhoneKey]);
   // A full number that is already saved fills an empty sender form by itself.
   useEffect(() => {
     if (senderMatch && !getValues('sender.name')) pickSender(senderMatch);
@@ -719,6 +899,25 @@ export function CreateShipment() {
 
   const [booking, setBooking] = useState(false);
   const [bookError, setBookError] = useState(null); // the server's real reason when booking fails
+  // The CN this booking will get, shown first. Read again when the city changes or a parcel is booked.
+  const [serverCn, setCn] = useState('');
+  useEffect(() => {
+    setCn('');
+    if (!originCity || created) return undefined;
+    let live = true;
+    const load = () => apiNextCn(originCity).then((x) => { if (live) setCn(x); }).catch(() => { if (live) setCn(''); });
+    load();
+    window.addEventListener('focus', load); // another counter may have booked meanwhile
+    return () => { live = false; window.removeEventListener('focus', load); };
+  }, [originCity, created, shipments.length]);
+  // Until the server answers (or if it cannot), count on from the parcels already loaded, so the number is always complete.
+  const cn = useMemo(() => {
+    if (serverCn || !originCity) return serverCn;
+    const prefix = `${cnPrefix(originCity)}-`;
+    const last = shipments.reduce((n, x) => (x.awb?.startsWith(prefix) ? Math.max(n, Number(x.awb.slice(prefix.length)) || 0) : n), 0);
+    return `${prefix}${String(last + 1).padStart(4, '0')}`;
+  }, [serverCn, originCity, shipments]);
+
   const onSubmit = async (data) => {
     const issues = runRules();
     if (issues.length) {
@@ -739,7 +938,7 @@ export function CreateShipment() {
     try {
       // The server prices the booking and assigns the AWB; the draft stays until it succeeds.
       setBookError(null);
-      shipment = await createShipment({ ...data, payment });
+      shipment = await createShipment({ ...data, parts: activeParts(data), payment });
     } catch (e) {
       toast.error(e.message);
       setBookError(e);
@@ -751,6 +950,7 @@ export function CreateShipment() {
     // The server saved the sender and the receiver in the address book with the booking.
     writeDraft(draftKey, null);
     setCreated(shipment);
+    if (cn && cn !== shipment.awb) toast.info(`The CN number changed: this parcel is ${shipment.awb}, not ${cn}.`);
     toast.success(`Shipment ${shipment.awb} booked`);
   };
   const onInvalid = (errs) => {
@@ -784,9 +984,9 @@ export function CreateShipment() {
           <div className="py-6 text-center">
             <span className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-primary"><CheckCircle2 size={28} aria-hidden /></span>
             <h1 className="text-lg font-bold">Shipment booked</h1>
-            <p className="mt-1 text-sm text-ink-muted">Tracking number</p>
+            <p className="mt-1 text-sm text-ink-muted">CN number</p>
             <p className="text-2xl font-black tracking-wide">{created.awb}</p>
-            <p className="mt-2 text-sm">Delivery charges: <b>{fmtCurrency(created.charges.total, created.currency)}</b> ({created.payTerm ? paymentTermLabel(created.payTerm) : paymentTypeLabel(created.paymentType)})</p>
+            <p className="mt-2 text-sm">Delivery charges: <b>{fmtCurrency(created.charges.total, created.currency)}</b> ({pay?.method === 'foc' ? 'FOC' : created.payTerm ? paymentTermLabel(created.payTerm) : paymentTypeLabel(created.paymentType)})</p>
             {pay?.method === 'cash' && <p className="text-sm">Cash received {fmtCurrency(pay.received, created.currency)}, change <b>{fmtCurrency(pay.change, created.currency)}</b></p>}
             {pay && pay.method !== 'cash' && <p className="text-sm">{pay.status}{pay.reference ? ` (${pay.channel} ${pay.reference})` : ''}</p>}
             {created.toPay > 0 && <p className="text-sm font-semibold text-danger">Rider collects {fmtCurrency(created.toPay, created.currency)} from the receiver</p>}
@@ -806,8 +1006,13 @@ export function CreateShipment() {
   }
 
   const totalQty = sum(v.items, (i) => i.qty);
-  const vol = volumetricWeight(v.length, v.width, v.height);
+  const vol = sum(parts || [v], (p) => volumetricWeight(p.length, p.width, p.height));
   const method = v.payment.method;
+  // A customer account only offers the payment types enabled on it.
+  const payDisabled = retail ? {} : Object.fromEntries(PAY_CHOICES.map((c) => [c.value,
+    !merchant ? 'Choose the customer first'
+      : !terms.some((t) => t.value === c.term) ? 'Not enabled on this customer account'
+        : c.value === 'credit' && credit.available < duePKR ? 'Not enough credit available on this account' : '']));
   const change = method === 'cash' && Number(v.payment.received) >= due ? Number(v.payment.received) - due : 0;
   const collectNow = v.paymentType !== 'topay' && ['cash', 'online'].includes(method);
 
@@ -837,10 +1042,14 @@ export function CreateShipment() {
       ) : (
       <PageHeader
         title="Create Shipment"
-        subtitle="The tracking number is generated when you confirm the booking."
         actions={layoutActions}
       />
       )}
+
+      <div className="card mb-2 flex flex-wrap items-baseline gap-x-3 px-4 py-2" data-cn>
+        <span className="text-xs font-semibold text-ink-muted">CN number</span>
+        <output className="font-mono text-lg font-bold text-ink">{cn || 'Choose the sender city'}</output>
+      </div>
 
       {restored && !onePage && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-white px-3 py-2 text-sm">
@@ -876,9 +1085,9 @@ export function CreateShipment() {
                     <legend className="label">Booking type</legend>
                     <div className="grid grid-cols-2 gap-2">
                       {[
-                        ['retail', 'Retail', 'Walk-in, no account', Store],
-                        ['corporate', 'Corporate', 'Customer account', Building2],
-                      ].map(([value, title, hint, Icon]) => (
+                        ['retail', 'Retail', Store],
+                        ['corporate', 'Corporate', Building2],
+                      ].map(([value, title, Icon]) => (
                         <button
                           key={value}
                           type="button"
@@ -890,10 +1099,7 @@ export function CreateShipment() {
                           )}
                         >
                           <span className={clsx('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', v.bookingType === value ? 'bg-primary text-ink' : 'bg-surface text-ink-muted')}><Icon size={18} aria-hidden /></span>
-                          <span>
-                            <span className="flex items-center gap-2 font-semibold">{title}{value === 'retail' && <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-ink-muted ring-1 ring-line">Default</span>}</span>
-                            <span className="block text-xs text-ink-muted">{hint}</span>
-                          </span>
+                          <span className="flex items-center gap-2 font-semibold">{title}{value === 'retail' && <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-ink-muted ring-1 ring-line">Default</span>}</span>
                         </button>
                       ))}
                     </div>
@@ -924,15 +1130,15 @@ export function CreateShipment() {
                     onPick={applyPlan}
                   />
                 )}
-                {terms.length > 0 && (
-                  <OptionPicker
-                    legend="Payment type"
-                    all={PAYMENT_TERMS}
-                    allowed={terms.map((x) => x.value)}
-                    value={v.payTerm}
-                    onPick={applyTerm}
-                  />
-                )}
+                <PaymentTypePicker
+                  choices={PAY_CHOICES.filter((c) => !(retail ? c.corporateOnly : c.retailOnly))}
+                  value={retail || merchant ? payChoiceOf(v) : ''}
+                  transfer={v.payment.method === 'online'}
+                  disabled={payDisabled}
+                  handCash={!isMerchant}
+                  onPick={pickPayment}
+                  error={errors.payment?.method?.message}
+                />
                 {merchant?.pickups?.length > 0 && (
                   <div>
                     <label htmlFor="pickup" className="label">Pickup location</label>
@@ -948,7 +1154,11 @@ export function CreateShipment() {
                     </select>
                   </div>
                 )}
-                <SenderForm register={register} errors={errors} phoneHint={senderHint} suggestions={senderSuggestions} digits={senderNeedle} typed={senderPhone} onPick={pickSender} />
+                <SenderForm register={register} control={control} errors={errors} phoneHint={senderHint} suggestions={senderSuggestions} digits={senderNeedle} typed={senderPhone} onPick={pickSender} branchCity={branchCity}
+                  cnicRequired={retail} showAlt={senderHasAlt || !!v.sender.altPhone}
+                  onToggleAlt={(on) => { setSenderHasAlt(on); if (!on) setValue('sender.altPhone', '', { shouldValidate: true, shouldDirty: true }); }}
+                />
+                {needsBank && <SenderBankForm register={register} errors={errors} banks={banks} bankName={v.sender.bankName} />}
               </div>
             </Section>)}
 
@@ -1040,17 +1250,17 @@ export function CreateShipment() {
                 </div>
                 <div className="grid gap-x-4 gap-y-5 sm:grid-cols-3">
                   <Field label="City" name="receiver.city" register={register} errors={errors} required>
-                    <select id="receiver.city" className={clsx('input', errors.receiver?.city && 'input-error')} {...register('receiver.city')}>
-                      <option value="">Select...</option>
-                      <CityOptions />
-                    </select>
+                    <CitySelect name="receiver.city" control={control} />
                   </Field>
                   <Field label="Zone" name="receiver.zone" register={register} errors={errors} required={zones.length > 0}>
-                    {/* Controlled so a zone filled together with its city still shows once the options render. */}
-                    <select id="receiver.zone" disabled={!destCity || !zones.length} className={clsx('input', errors.receiver?.zone && 'input-error')} {...register('receiver.zone')} value={v.receiver.zone}>
-                      <option value="">{!destCity ? 'Choose a city first' : zones.length ? 'Select...' : 'Whole city'}</option>
-                      {zones.map((z) => <option key={z.value} value={z.value}>{z.side} - {z.areas}</option>)}
-                    </select>
+                    {/* Cities without delivery zones show their network zone (Cities page), set by the city like the region.
+                        The select is controlled so a zone filled together with its city still shows once the options render. */}
+                    {zones.length ? (
+                      <select id="receiver.zone" className={clsx('input', errors.receiver?.zone && 'input-error')} {...register('receiver.zone')} value={v.receiver.zone}>
+                        <option value="">Select...</option>
+                        {zones.map((z) => <option key={z.value} value={z.value}>{z.side} - {z.areas}</option>)}
+                      </select>
+                    ) : <input id="receiver.zone" className="input bg-surface" readOnly tabIndex={-1} value={destInfo?.hub || ''} placeholder="Set from city" />}
                   </Field>
                   <div>
                     <label htmlFor="region" className="label">Region</label>
@@ -1074,7 +1284,6 @@ export function CreateShipment() {
                 <div className="space-y-5">
                   {fields.map((f, i) => {
                     const e = errors.items?.[i] || {};
-                    const it = v.items[i] || {};
                     return (
                       <fieldset key={f.id} className={clsx('rounded-lg border border-line', onePage ? 'p-2' : 'p-3')}>
                         <div className={clsx('flex items-center justify-between', onePage ? 'mb-1' : 'mb-2')}>
@@ -1085,18 +1294,13 @@ export function CreateShipment() {
                           </span>
                         </div>
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-12">
-                          <div className="col-span-2 sm:col-span-6">
+                          <div className={clsx('col-span-2', crossBorder ? 'sm:col-span-8' : 'sm:col-span-12')}>
                             <label htmlFor={`items.${i}.name`} className="label">Product name<span className="text-danger"> *</span></label>
                             <input id={`items.${i}.name`} placeholder="e.g. Cotton kurta, size M" className={clsx('input', e.name && 'input-error')} {...register(`items.${i}.name`)} />
                             <FieldError message={e.name?.message} />
                           </div>
-                          <div className={crossBorder ? 'sm:col-span-3' : 'col-span-2 sm:col-span-6'}>
-                            <label htmlFor={`items.${i}.sku`} className="label">SKU / order no.</label>
-                            <input id={`items.${i}.sku`} placeholder="Optional, e.g. KRT-M-01" className={clsx('input', e.sku && 'input-error')} {...register(`items.${i}.sku`)} />
-                            <FieldError message={e.sku?.message} />
-                          </div>
                           {crossBorder && (
-                            <div className="sm:col-span-3">
+                            <div className="col-span-2 sm:col-span-4">
                               <label htmlFor={`items.${i}.hsCode`} className="label">HS code<span className="text-danger"> *</span></label>
                               <input id={`items.${i}.hsCode`} placeholder="e.g. 6204.42" className={clsx('input', e.hsCode && 'input-error')} {...register(`items.${i}.hsCode`)} />
                               <FieldError message={e.hsCode?.message} />
@@ -1107,21 +1311,17 @@ export function CreateShipment() {
                             <input id={`items.${i}.qty`} type="number" min={1} placeholder="1" className={clsx('input', e.qty && 'input-error')} {...register(`items.${i}.qty`)} />
                             <FieldError message={e.qty?.message} />
                           </div>
-                          <div className="sm:col-span-3">
+                          <div className="sm:col-span-4">
                             <label htmlFor={`items.${i}.unit`} className="label">Unit<span className="text-danger"> *</span></label>
                             <select id={`items.${i}.unit`} className={clsx('input', e.unit && 'input-error')} {...register(`items.${i}.unit`)}>
                               {UNITS.map((u) => <option key={u}>{u}</option>)}
                             </select>
                             <FieldError message={e.unit?.message} />
                           </div>
-                          <div className="sm:col-span-3">
-                            <label htmlFor={`items.${i}.value`} className="label">Unit price ({currency})<span className="text-danger"> *</span></label>
+                          <div className="col-span-2 sm:col-span-6">
+                            <label htmlFor={`items.${i}.value`} className="label whitespace-nowrap tracking-tight">Estimated product price ({currency})<span className="text-danger"> *</span></label>
                             <input id={`items.${i}.value`} type="number" min={0} placeholder="Price of one unit" className={clsx('input', e.value && 'input-error')} {...register(`items.${i}.value`)} />
                             <FieldError message={e.value?.message} />
-                          </div>
-                          <div className="sm:col-span-4">
-                            <p className="label">Line total</p>
-                            <p className="input bg-surface tabular-nums">{fmtCurrency((Number(it.qty) || 0) * (Number(it.value) || 0), currency)}</p>
                           </div>
                         </div>
                       </fieldset>
@@ -1139,22 +1339,51 @@ export function CreateShipment() {
             {show(3) && (<Section n={3} onePage={onePage}>
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <Field label="Pieces (boxes)" name="pieces" type="number" register={register} errors={errors} required placeholder="e.g. 1" hint="One label per piece" />
-                  <Field label="Total weight (kg)" name="weight" type="number" step="0.1" register={register} errors={errors} required placeholder="e.g. 0.5" />
+                  <Field label="Pieces" name="pieces" type="number" register={register} errors={errors} required placeholder="e.g. 1" hint="One label per piece" />
+                  <Field label="Total weight (kg)" name="weight" type="number" step="0.1" register={register} errors={errors} required placeholder="e.g. 0.5" readOnly={!!parts} title={parts ? 'Sum of the pieces below' : undefined} />
                   <Field label="Packaging" name="packaging" register={register} errors={errors} className="col-span-2">
                     <select id="packaging" className="input" {...register('packaging')}>
                       {PACKAGING.map((p) => <option key={p.value} value={p.value}>{p.label}{p.fee ? ` (Rs ${p.fee})` : ''}</option>)}
                     </select>
                   </Field>
                 </div>
-                {Number(v.weight) > DIMS_ABOVE_KG ? (
+                {parts ? (
+                  <div className="space-y-2" data-parts>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input id="sameParts" type="checkbox" className="h-4 w-4 accent-primary-hover" {...register('sameParts')} />
+                      Same details for all pieces
+                    </label>
+                    <div className="scroll-thin max-h-80 space-y-2 overflow-y-auto">
+                      {parts.map((p, i) => {
+                        const e = errors.parts?.[i] || {};
+                        const copied = v.sameParts && i > 0; // shows piece 1's values
+                        const cell = (k, label, ph) => (
+                          <div key={k}>
+                            <label htmlFor={`parts.${i}.${k}`} className="label whitespace-nowrap">{label}<span className="text-danger"> *</span></label>
+                            {copied ? <input key="copy" id={`parts.${i}.${k}`} className="input bg-surface" value={p[k] ?? ''} readOnly /> : <input key="own" id={`parts.${i}.${k}`} type="number" min={0} step={k === 'weight' ? '0.1' : '1'} placeholder={ph} className={clsx('input', e[k] && 'input-error')} {...register(`parts.${i}.${k}`)} />}
+                            <FieldError message={e[k]?.message} />
+                          </div>
+                        );
+                        return (
+                          <fieldset key={i} className="rounded-lg border border-line p-2">
+                            <div className="mb-1 flex justify-between text-sm font-semibold"><span>Piece {i + 1}</span><span className="tabular-nums">{q && Number(p.weight) > 0 ? fmtCurrency(q.pieceRates[i]?.freight || 0, currency) : '-'}</span></div>
+                            <div className="grid grid-cols-4 gap-2">
+                              {cell('weight', 'Kg', '0.5')}
+                              {cell('length', 'L (cm)', '30')}{cell('width', 'W (cm)', '20')}{cell('height', 'H (cm)', '15')}
+                            </div>
+                          </fieldset>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : Number(v.weight) >= DIMS_FROM_KG ? (
                   <div className="grid grid-cols-3 gap-3">
                     <Field label="Length (cm)" name="length" type="number" register={register} errors={errors} required placeholder="e.g. 30" min="1" />
                     <Field label="Width (cm)" name="width" type="number" register={register} errors={errors} required placeholder="e.g. 20" min="1" />
                     <Field label="Height (cm)" name="height" type="number" register={register} errors={errors} required placeholder="e.g. 15" min="1" />
                   </div>
                 ) : (
-                  <p className="field-hint text-xs text-ink-muted">Up to {DIMS_ABOVE_KG} kg the size is not needed. Above {DIMS_ABOVE_KG} kg, length, width and height are required.</p>
+                  <p className="field-hint text-xs text-ink-muted">Under {DIMS_FROM_KG} kg the size is not needed. From {DIMS_FROM_KG} kg, length, width and height are required.</p>
                 )}
                 {onePage ? (
                   <p className="rounded-lg bg-surface px-2.5 py-1.5 text-[11.5px] text-ink-muted">
@@ -1176,30 +1405,25 @@ export function CreateShipment() {
                 <fieldset>
                   <legend className="label">Service type<span className="text-danger"> *</span></legend>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {SERVICES.map((s) => {
-                      const planLocked = !crossBorder && activePlan?.service && s.value !== activePlan.service;
-                      const disabled = crossBorder ? s.value !== 'international' : s.value === 'international' || planLocked;
-                      return (
+                    {BOOKING_SERVICES.map((s) => (
                         <ChoiceCard
                           key={s.value}
                           name="service"
                           value={s.value}
                           register={register}
                           checked={v.service === s.value}
-                          disabled={disabled}
+                          disabled={s.value !== autoService}
                           title={s.label}
-                          hint={`${s.days} day${s.days > 1 ? 's' : ''}${servicePrices[s.value] && !disabled ? ` - ${fmtCurrency(servicePrices[s.value], currency)}` : ''}`}
                         />
-                      );
-                    })}
+                    ))}
                   </div>
                   <FieldError message={errors.service?.message} />
                 </fieldset>
 
-                {/* Payment type is not asked here: Retail is prepaid, Corporate uses the account's payment type (Sender section). */}
+                {/* The payment type is chosen in the Sender section. */}
 
-                <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
-                  {v.paymentType === 'cod' && (
+                {v.paymentType === 'cod' && (
+                  <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
                     <Field
                       label={`COD amount (${currency})`}
                       name="cod"
@@ -1210,15 +1434,8 @@ export function CreateShipment() {
                       placeholder="Amount the rider collects, e.g. 3500"
                       hint={v.declaredValue > 0 ? `Goods value is ${fmtCurrency(v.declaredValue, currency)}` : undefined}
                     />
-                  )}
-                  {!isMerchant && (
-                    <Field label="Courier" name="courier" register={register} errors={errors}>
-                      <select id="courier" className="input" {...register('courier')}>
-                        {COURIER_NAMES.map((c) => <option key={c}>{c}</option>)}
-                      </select>
-                    </Field>
-                  )}
-                </div>
+                  </div>
+                )}
                 <div>
                   <label className="flex items-center gap-2 text-sm">
                     <input type="checkbox" className="h-4 w-4 accent-primary-hover" disabled={type.mustInsure} {...register('insurance')} />
@@ -1246,17 +1463,9 @@ export function CreateShipment() {
                   <span className="text-sm">Delivery charges due</span>
                   <span className="text-2xl font-black tabular-nums">{fmtCurrency(due, currency)}</span>
                 </div>
-                <fieldset>
-                  <legend className="label">Payment method<span className="text-danger"> *</span></legend>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {methods.map((m) => {
-                      const noCredit = m.value === 'credit' && (!merchant || credit.available < duePKR);
-                      const hint = m.value === 'credit' && merchant ? `Available ${fmtCurrency(credit.available)} of ${fmtCurrency(credit.limit)}` : m.hint;
-                      return <ChoiceCard key={m.value} name="payment.method" value={m.value} register={register} checked={method === m.value} disabled={noCredit} title={m.label} hint={onePage ? undefined : hint} icon={METHOD_ICONS[m.value]} />;
-                    })}
-                  </div>
-                  <FieldError message={errors.payment?.method?.message} />
-                </fieldset>
+                <p className="text-sm text-ink-muted">
+                  {method ? <>Paid by <b className="text-ink">{method === 'cash' ? 'Hand cash' : method === 'online' ? 'Online transfer' : paymentMethodLabel(method)}</b></> : 'Choose the payment type in the Sender section.'}
+                </p>
 
                 {method === 'cash' && (
                   <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
@@ -1274,6 +1483,7 @@ export function CreateShipment() {
                     </div>
                   </div>
                 )}
+                {foc && <Notice>Free of cost: nothing is collected from the sender or the receiver.{q ? ` The normal price is ${fmtCurrency(q.waived, currency)}.` : ''}</Notice>}
                 {method === 'online' && (
                   <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
                     <Field label="Channel" name="payment.channel" register={register} errors={errors} required>
@@ -1309,12 +1519,14 @@ export function CreateShipment() {
                 <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
                   <ReviewBlock title="Sender" step={0} onEdit={setStep}>
                     <p className="text-xs font-semibold uppercase text-ink-muted">{retail ? 'Retail (walk-in)' : `Corporate${merchant ? ` · ${merchant.name}` : ''}`}</p>
-                    <p className="font-medium">{v.sender.name}</p><p>{v.sender.address}, {v.sender.city}</p><p>{v.sender.phone}</p>
+                    <p className="font-medium">{v.sender.name}</p><p>{v.sender.address}, {v.sender.city}</p><p>{v.sender.phone}{v.sender.altPhone ? ` / ${v.sender.altPhone}` : ''}</p>
+                    {v.sender.cnic && <p className="text-ink-muted">CNIC: {v.sender.cnic}</p>}
+                    {needsBank && <p className="text-ink-muted">COD to: {v.sender.accountTitle}, {v.sender.bankName}, {v.sender.iban}</p>}
                   </ReviewBlock>
                   <ReviewBlock title="Receiver" step={1} onEdit={setStep}>
                     <p className="font-medium">{v.receiver.name}</p>
                     <p>{v.receiver.address}{v.receiver.landmark ? ` (near ${v.receiver.landmark})` : ''}</p>
-                    <p>{v.receiver.zone}, {destInfo?.region}</p>
+                    <p>{v.receiver.zone || destInfo?.hub}, {destInfo?.region}</p>
                     <p>{v.receiver.phone}{v.receiver.altPhone ? ` / ${v.receiver.altPhone}` : ''}</p>
                     <p className="text-ink-muted">CNIC: {v.receiver.cnic}</p>
                   </ReviewBlock>
@@ -1324,6 +1536,7 @@ export function CreateShipment() {
                   </ReviewBlock>
                   <ReviewBlock title="Package" step={3} onEdit={setStep}>
                     <p>{v.pieces} piece(s), {v.weight} kg{q ? ` (chargeable ${q.chargeableWeight} kg)` : ''}</p>
+                    {parts?.map((p, i) => <p key={i} className="text-ink-muted">Piece {i + 1}: {p.weight} kg{p.length ? `, ${p.length} x ${p.width} x ${p.height} cm` : ''}</p>)}
                     {(Number(v.length) > 0) && <p>{v.length} x {v.width} x {v.height} cm</p>}
                     <p>{PACKAGING.find((p) => p.value === v.packaging)?.label}</p>
                   </ReviewBlock>
@@ -1361,7 +1574,7 @@ export function CreateShipment() {
                 </p>
                 {q ? (
                   <p className="truncate tabular-nums">
-                    {[
+                    {foc ? `Free of cost (normal price ${fmtCurrency(q.waived, currency)})` : [
                       ['Freight', q.base + q.weight], ['Fuel', q.fuel], ['Remote', q.remote], ['COD fee', q.codFee], ['Insurance', q.insurance], ['Packing', q.packaging], ['Tax', q.tax],
                     ].filter(([, n]) => n).map(([l, n]) => `${l} ${fmtCurrency(n, currency)}`).join(' + ')}
                   </p>

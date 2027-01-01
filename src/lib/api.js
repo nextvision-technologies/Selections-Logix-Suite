@@ -59,6 +59,16 @@ export const createUser = (payload) => callApi('users.create', payload);
 export const updateUser = (id, payload) => callApi('users.update', { id, ...payload });
 export const setUserPassword = (id, password) => callApi('users.set_password', { id, password });
 
+// ---------------------------------------------------------------- employees
+/** Employee records, each with `login`: the profile created from it, or null. */
+export async function listEmployees() {
+  const [rows, profiles] = await Promise.all([listAll(T.employees, [Query.orderAsc('employee_code')]), listProfiles()]);
+  const p = byId(profiles);
+  return rows.map((e) => ({ ...e, login: p[e.profile_id] || null }));
+}
+export const saveEmployee = (row) => callApi('employees.save', { row });
+export const deleteEmployee = (id) => callApi('employees.delete', { id });
+
 // ---------------------------------------------------------------- branches
 export const listBranches = () => listAll(T.branches, [Query.orderAsc('$id')]);
 export const saveBranch = (row, isNew) => callApi('branches.save', { row, isNew });
@@ -273,6 +283,8 @@ export const listDeposits = () => listAll(T.deposits, [Query.orderDesc('$created
 export const listPayouts = () => listAll(T.payouts, [Query.orderDesc('$createdAt')]).then((rows) => rows.map(mapPayout));
 
 // Each call returns the rows it changed, already in the app's shape.
+/** The CN the next booking from this city will get (shown on the form, not reserved). */
+export const apiNextCn = (city) => callApi('shipments.next_cn', { city }).then((r) => r.cn);
 export const apiCreateShipment = (form) => callApi('shipments.create', { form });
 export const apiChangeStatus = (ids, status, opts) => callApi('shipments.status', { ids, status, opts });
 export const apiAssignRider = (ids, riderId) => callApi('shipments.assign', { ids, riderId });

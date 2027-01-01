@@ -20,7 +20,7 @@ export const PAGE_SIZES = {
   '4x6': { label: '4x6 Thermal', width: '101.6mm', height: '152.4mm', page: '101.6mm 152.4mm' },
 };
 
-export function PrintPreview({ open, onClose, title, filename = 'document', size = 'a4', children, onPrint, extraActions }) {
+export function PrintPreview({ open, onClose, title, filename = 'document', size = 'a4', landscape, children, onPrint, extraActions }) {
   const previewRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const printRoot = document.getElementById('print-root');
@@ -29,10 +29,10 @@ export function PrintPreview({ open, onClose, title, filename = 'document', size
   useEffect(() => {
     if (!open) return undefined;
     const style = document.createElement('style');
-    style.textContent = `@page { size: ${PAGE_SIZES[size]?.page || 'A4'}; margin: 0; }`;
+    style.textContent = `@page { size: ${PAGE_SIZES[size]?.page || 'A4'}${landscape ? ' landscape' : ''}; margin: 0; }`;
     document.head.appendChild(style);
     return () => style.remove();
-  }, [open, size]);
+  }, [open, size, landscape]);
 
   const print = () => {
     onPrint?.();
@@ -77,8 +77,9 @@ export function PrintPreview({ open, onClose, title, filename = 'document', size
 }
 
 /** A fixed-size sheet. Always light, whatever the app looks like. */
-export function Sheet({ size = 'a4', children, className, autoHeight }) {
-  const s = PAGE_SIZES[size];
+export function Sheet({ size = 'a4', landscape, children, className, autoHeight }) {
+  const { width, height } = PAGE_SIZES[size];
+  const s = landscape ? { width: height, height: width } : { width, height };
   return (
     <div className={clsx('print-page overflow-hidden bg-white text-[#111827] shadow-card print:shadow-none', className)} style={{ width: s.width, [autoHeight ? 'minHeight' : 'height']: s.height }}>
       {children}
@@ -108,11 +109,65 @@ const Brand = ({ small }) => {
 
 const CODE = (city) => CITY_MAP[city]?.code || '---';
 
+/** A5 labels print landscape; 4x6 and A4 stay portrait. */
+export const isLandscapeLabel = (size) => size === 'a5';
+
+/** One piece of several shows its own weight; the whole shipment shows the total. */
+const labelWeight = (s) => `${(s.pieceNo && s.parcel.parts?.[s.pieceNo - 1]?.chargeableWeight) ?? s.chargeableWeight ?? s.parcel.weight} kg`;
+
+const codText = (s) => (s.cod > 0 ? `COD ${fmtCurrency(s.cod, s.currency)}` : s.toPay > 0 ? `TO PAY ${fmtCurrency(s.toPay, s.currency)}` : s.payment?.method === 'foc' ? 'FREE OF COST (FOC)' : 'PREPAID - NO COD');
+
+/** A5 landscape: addresses on the left, route, barcode and QR on the right. */
+function LandscapeLabel({ shipment: s }) {
+  const facts = [['Weight', labelWeight(s)], ['Pieces', s.pieceNo ? `${s.pieceNo} / ${s.parcel.pieces}` : s.parcel.pieces], ['Ref', s.courier.split(' ')[0]]];
+  return (
+    <Sheet size="a5" landscape className="flex flex-col p-6 text-sm">
+      <div className="flex items-center justify-between border-b-2 border-[#111827] pb-2">
+        <Brand />
+        <div className="text-end">
+          <p className="text-base font-bold uppercase">{serviceLabel(s.service)}</p>
+          <p className="text-gray-600">{fmtDate(s.createdAt)}</p>
+        </div>
+      </div>
+      <div className="grid min-h-0 flex-1 grid-cols-[1fr_auto] gap-4 py-3">
+        <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden border-e border-gray-300 pe-4">
+          <div className="break-words">
+            <p className="font-bold uppercase text-gray-500">Deliver to</p>
+            <p className="text-lg font-bold leading-snug">{s.receiver.name}</p>
+            <p className="text-base leading-snug">{s.receiver.address}, {s.receiver.city}</p>
+            {s.receiver.zone && <p className="font-semibold">{s.receiver.zone}</p>}
+            <p className="text-base font-semibold">{s.receiver.phone}</p>
+          </div>
+          <div className="break-words border-t border-gray-300 pt-3">
+            <p className="font-bold uppercase text-gray-500">From</p>
+            <p className="font-semibold">{s.sender.name}</p>
+            <p>{s.sender.address}</p>
+            <p>{s.sender.phone}</p>
+          </div>
+        </div>
+        <div className="flex flex-col items-center">
+          <p className="flex items-center gap-3 text-4xl font-black"><span>{CODE(s.originCity)}</span><span aria-hidden>&rarr;</span><span>{CODE(s.destCity)}</span></p>
+          <Barcode value={s.awb} width={1.5} height={64} fontSize={15} margin={4} />
+          <div className="mt-auto flex flex-col items-center gap-1">
+            <QRCodeSVG value={`${window.location.origin}/track/${s.awb}`} size={110} />
+            <p className="text-gray-500">Scan to track</p>
+          </div>
+        </div>
+      </div>
+      <div className="grid grid-cols-[1fr_1fr_1fr_2.2fr] items-center gap-3 border-t border-gray-300 pt-3">
+        {facts.map(([k, x]) => <div key={k} className="min-w-0"><p className="text-gray-500">{k}</p><p className="truncate text-base font-bold">{x}</p></div>)}
+        <p className={clsx('whitespace-nowrap rounded border-2 px-2 py-2 text-center text-xl font-black', s.cod > 0 || s.toPay > 0 ? 'border-[#DC2626] text-[#DC2626]' : 'border-gray-300 text-gray-700')}>{codText(s)}</p>
+      </div>
+    </Sheet>
+  );
+}
+
 export function ShippingLabel({ shipment: s, size = '4x6' }) {
+  if (isLandscapeLabel(size)) return <LandscapeLabel shipment={s} />;
   const small = size === '4x6';
   const url = `${window.location.origin}/track/${s.awb}`;
-  const scale = size === 'a4' ? 'text-base' : size === 'a5' ? 'text-sm' : 'text-[11px]';
-  const qr = size === 'a4' ? 110 : size === 'a5' ? 88 : 66;
+  const scale = small ? 'text-[11px]' : 'text-base';
+  const qr = small ? 66 : 110;
   return (
     <Sheet size={size} className={clsx('flex flex-col p-3', scale, !small && 'p-6')}>
       <div className="flex items-center justify-between border-b-2 border-[#111827] pb-2">
@@ -152,12 +207,12 @@ export function ShippingLabel({ shipment: s, size = '4x6' }) {
         </div>
       </div>
       <div className="grid grid-cols-3 gap-1 border-t border-gray-300 pt-2">
-        <div><p className="text-gray-500">Weight</p><p className="font-bold">{s.chargeableWeight ?? s.parcel.weight} kg</p></div>
+        <div><p className="text-gray-500">Weight</p><p className="font-bold">{labelWeight(s)}</p></div>
         <div><p className="text-gray-500">Pieces</p><p className="font-bold">{s.pieceNo ? `${s.pieceNo} / ${s.parcel.pieces}` : s.parcel.pieces}</p></div>
         <div><p className="text-gray-500">Ref</p><p className="truncate font-bold">{s.courier.split(' ')[0]}</p></div>
       </div>
       <div className={clsx('mt-2 rounded border-2 py-1.5 text-center font-black', s.cod > 0 || s.toPay > 0 ? 'border-[#DC2626] text-[#DC2626]' : 'border-gray-300 text-gray-700')}>
-        <span className={size === 'a4' ? 'text-3xl' : 'text-xl'}>{s.cod > 0 ? `COD ${fmtCurrency(s.cod, s.currency)}` : s.toPay > 0 ? `TO PAY ${fmtCurrency(s.toPay, s.currency)}` : 'PREPAID - NO COD'}</span>
+        <span className={size === 'a4' ? 'text-3xl' : 'text-xl'}>{codText(s)}</span>
       </div>
     </Sheet>
   );

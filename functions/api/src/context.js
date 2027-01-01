@@ -12,6 +12,7 @@ export const T = {
   banks: 'banks',
   profiles: 'profiles',
   staff: 'staff_details',
+  employees: 'employees',
   riders: 'riders',
   customers: 'customers',
   pickups: 'customer_pickup_addresses',
@@ -82,8 +83,14 @@ export async function nextCode(db, key, start = 0) {
     return row.value;
   } catch (e) {
     if (e.code !== 404) throw e;
-    await createRow(db, T.counters, { value: start + 1 }, [], key);
-    return start + 1;
+    try {
+      await createRow(db, T.counters, { value: start + 1 }, [], key);
+      return start + 1;
+    } catch (e2) {
+      // Someone else took the first number at the same moment: the counter exists now, take the next one.
+      if (e2.code === 409) return nextCode(db, key, start);
+      throw e2;
+    }
   }
 }
 
