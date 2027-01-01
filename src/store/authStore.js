@@ -78,10 +78,19 @@ export const useAuth = create((set, get) => ({
     if (!appwriteConfigured) return { error: get().error || NOT_CONFIGURED };
     clearStoredSession();
     let session;
+    const create = () => account.createEmailPasswordSession({ email: email.trim(), password });
     try {
-      session = await account.createEmailPasswordSession({ email: email.trim(), password });
+      session = await create();
     } catch (e) {
-      return { error: friendlyError(e.message) };
+      // An earlier session is still open on the Appwrite server (e.g. its profile failed to load,
+      // or the tab was closed without signing out). Close it and sign in again.
+      if (!/session is active|session_already_exists/i.test(`${e?.type || ''} ${e?.message || ''}`)) return { error: friendlyError(e.message) };
+      await account.deleteSession({ sessionId: 'current' }).catch(() => {});
+      try {
+        session = await create();
+      } catch (e2) {
+        return { error: friendlyError(e2.message) };
+      }
     }
     markSession();
     const user = await get().loadProfile(session.userId);
