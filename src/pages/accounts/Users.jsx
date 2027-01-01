@@ -12,12 +12,13 @@ import clsx from 'clsx';
 import { Bike, Building2, Calculator, Crown, KeyRound, Loader2, Pencil, Plus, Power, Store, Warehouse } from 'lucide-react';
 import DataTable from '../../components/tables/DataTable.jsx';
 import { Drawer, PageHeader, PageSkeleton, StatCard, StatusBadge, Tabs, RefreshButton } from '../../components/ui/index.jsx';
-import { FieldError, FormModal } from '../../components/forms/EntityForm.jsx';
+import { FieldError, FormModal, PasswordInput } from '../../components/forms/EntityForm.jsx';
 import { PermissionMatrix } from '../admin/index.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
 import { ROLE_LABELS } from '../../data/config.js';
-import { CITY_NAMES, ZONES } from '../../data/geo.js';
+import { ZONES } from '../../data/geo.js';
+import { CityPicker } from '../../components/CitySelect.jsx';
 import { formatCnic, fmtDate } from '../../utils/format.js';
 import {
   EMAIL_MESSAGE, PASSWORD_MESSAGE, cleanPhoneInput, isEmail, isFuture, isLicence, isPlate, isStrongPassword, notFuture, phoneInputProps,
@@ -111,10 +112,11 @@ function F({ label, name, register, errors, required, type = 'text', className, 
   const reg = register(name);
   const onChange = format ? (e) => { e.target.value = format(e.target.value); return reg.onChange(e); } : reg.onChange;
   const cls = clsx('input', errors[name] && 'input-error');
+  const Input = type === 'password' ? PasswordInput : 'input';
   return (
     <div className={className}>
       <label htmlFor={id} className="label">{label}{required && <span className="text-danger"> *</span>}</label>
-      {children ? <select id={id} className={cls} {...reg}>{children}</select> : <input id={id} type={type} className={cls} {...rest} {...reg} onChange={onChange} />}
+      {children ? <select id={id} className={cls} {...reg}>{children}</select> : <Input id={id} type={type} className={cls} {...rest} {...reg} onChange={onChange} />}
       <FieldError message={errors[name]?.message} />
     </div>
   );
@@ -344,7 +346,11 @@ function UserDrawer({ open, onClose, editing, branches, employees, onSaved }) {
 
         {role === 'rider' && (
           <Section title="Rider & vehicle">
-            <F label="City" name="city" {...p}><option value="">Select...</option>{CITY_NAMES.map((c) => <option key={c}>{c}</option>)}</F>
+            <div>
+              <label htmlFor="uf-city" className="label">City</label>
+              <CityPicker id="uf-city" value={city} onChange={(c) => setValue('city', c, { shouldDirty: true, shouldValidate: true })} error={errors.city} />
+              <FieldError message={errors.city?.message} />
+            </div>
             <F label="Zone" name="zone" {...p}><option value="">{city ? 'Select...' : 'Pick a city first'}</option>{zones.map((z) => <option key={z.value} value={z.value}>{z.value} ({z.areas})</option>)}</F>
             <F label="Vehicle type" name="vehicle_type" required {...p}>{VEHICLE_TYPES.map((x) => <option key={x}>{x}</option>)}</F>
             <F label="Vehicle plate #" name="vehicle_plate" placeholder="LEA-1234" maxLength={12} format={(x) => x.toUpperCase()} {...p} />

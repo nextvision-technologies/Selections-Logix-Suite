@@ -119,7 +119,7 @@ function diagnose(action, raw, payload) {
     const rates = payload?.customer?.custom_rates || {};
     const sentSlabs = Object.values(rates).some((c) => Array.isArray(c?.slabs));
     if (sentSlabs) return 'This app sent weight-slab prices, but the server function on Appwrite is the old version that only reads region prices, so it sees none. Deploy the new function: npm run appwrite:push:function';
-    return 'No price was filled in the custom rate card for the chosen shipping plans. Fill at least one price, or choose another rate card.';
+    return 'No price was filled in the custom rate card for the chosen shipping plans. Fill at least one price.';
   }
   if (/Invalid document structure|Invalid row structure|too long|must be no longer than|size/i.test(text) && /custom_rates/i.test(text)) {
     return 'The custom rate card is larger than the "custom_rates" column allows. In Appwrite: Databases > logix > customers > custom_rates, set Size to 16000.';

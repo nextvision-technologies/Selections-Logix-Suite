@@ -41,7 +41,7 @@ export default function Track() {
           <h1 className="text-3xl text-white sm:text-4xl">Track your shipment</h1>
           <p className="mt-2 text-red-100">Enter the tracking number printed on your label.</p>
           <form className="mx-auto mt-6 flex max-w-xl gap-2 rounded-2xl bg-white p-2 shadow-lift" onSubmit={(e) => { e.preventDefault(); if (code.trim()) navigate(`/track/${code.trim().toUpperCase()}`); }}>
-            <input aria-label="Enter tracking number" className="input !h-12 !border-transparent font-mono !shadow-none" placeholder="e.g. NCL-LHE-311226-0001" value={code} onChange={(e) => setCode(e.target.value)} />
+            <input aria-label="Enter tracking number" className="input !h-12 !border-transparent font-mono !shadow-none" placeholder="e.g. NCL-LHE-311226-000001" value={code} onChange={(e) => setCode(e.target.value)} />
             <button type="submit" className="btn-primary !h-12 px-5"><Search size={16} aria-hidden /> Track</button>
           </form>
         </div>

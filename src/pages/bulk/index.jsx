@@ -26,10 +26,12 @@ const MAX_ROWS = 500;
 const str = (v) => String(v ?? '').trim();
 const num = (v) => (str(v) === '' ? NaN : Number(str(v).replace(/,/g, '')));
 const list = (v) => str(v).split(/[|;,/]/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+// Customer files say "cash", the name on screen; it is stored as debit (older files say debit).
+const termList = (v) => [...new Set(list(v).map((x) => (x === 'cash' ? 'debit' : x)))];
 const err = (error) => ({ error });
 const warn = (warning) => ({ warning });
 
-// Payment types a bulk file can use. Debit is paid at the counter at booking, so it stays single.
+// Payment types a bulk file can use. Cash is paid at the counter at booking, so it stays single.
 const BULK_TERMS = ['cod', 'topay', 'credit'];
 const SERVICE_VALUES = SERVICES.map((s) => s.value);
 // The file may say "standard", the name on screen; it is stored as economy.
@@ -88,7 +90,7 @@ const KINDS = {
         key: 'payment_type', label: 'Payment', required: true,
         check: (v, row, ctx) => {
           const t = str(v).toLowerCase().replace(/[\s_-]/g, '');
-          if (t === 'debit') return err('Debit is paid at the counter: book it from Create Shipment');
+          if (t === 'cash' || t === 'debit') return err('Cash is paid at the counter: book it from Create Shipment');
           if (!BULK_TERMS.includes(t)) return err('Use cod, topay or credit');
           if (ctx.terms.length && !ctx.terms.includes(t)) return err(`Not enabled on this account (allowed: ${ctx.terms.map(paymentTermLabel).join(', ')})`);
           return null;
@@ -151,7 +153,7 @@ const KINDS = {
       },
       { key: 'note', label: 'Note', check: (v) => (str(v).length <= 300 ? null : err('At most 300 characters')) },
     ],
-    sample: [{ awb: 'NCL-LHE-311226-0001', status: 'Picked Up', note: 'Collected from merchant' }],
+    sample: [{ awb: 'NCL-LHE-311226-000001', status: 'Picked Up', note: 'Collected from merchant' }],
     run: async (row, ctx) => {
       const s = ctx.byAwb[str(row.awb).toUpperCase()];
       const status = SHIPMENT_STATUSES.find((x) => x.toLowerCase() === str(row.status).toLowerCase());
@@ -178,7 +180,7 @@ const KINDS = {
       { key: 'office_address', label: 'Office address' },
       { key: 'pickup_address', label: 'Pickup address', required: true, check: (v) => (str(v).length >= 5 ? null : err('Pickup address is required')) },
       { key: 'pickup_city', label: 'Pickup city', required: true, check: (v) => (CITY_MAP[str(v)] ? null : err('Unknown city')) },
-      { key: 'payment_types', label: 'Payment types', required: true, check: (v) => { const l = list(v); return l.length && l.every((x) => PAYMENT_TERMS.some((t) => t.value === x)) ? null : err('Use cod, topay, credit, debit (separate with |)'); } },
+      { key: 'payment_types', label: 'Payment types', required: true, check: (v) => { const l = termList(v); return l.length && l.every((x) => PAYMENT_TERMS.some((t) => t.value === x)) ? null : err('Use cod, cash, topay, credit (separate with |)'); } },
       { key: 'shipping_plans', label: 'Plans', check: (v) => (list(v).every((x) => SHIPPING_PLANS.some((p) => p.value === x)) ? null : err('Use cod, ftl, cargo (separate with |)')) },
       { key: 'discount_pct', label: 'Discount %', check: (v) => (!str(v) || (num(v) >= 0 && num(v) <= 100) ? null : err('0 to 100')) },
       { key: 'credit_limit', label: 'Credit limit', check: (v) => (!str(v) || num(v) >= 0 ? null : err('0 or more')) },
@@ -190,7 +192,7 @@ const KINDS = {
         customer: {
           business_name: str(row.business_name), owner_name: str(row.owner_name), phone: str(row.phone), email: str(row.email),
           cnic: str(row.cnic) ? cnicOf(row.cnic) : '', ntn: str(row.ntn), city: str(row.city), branch_id: branchId, office_address: str(row.office_address),
-          payment_types: list(row.payment_types), shipping_plans: list(row.shipping_plans),
+          payment_types: termList(row.payment_types), shipping_plans: list(row.shipping_plans),
           discount_pct: num(row.discount_pct) || 0, credit_limit: num(row.credit_limit) || 0,
         },
         pickups: [{ label: 'Main pickup', address: str(row.pickup_address), city: str(row.pickup_city), phone: str(row.phone), return_same_as_pickup: true }],

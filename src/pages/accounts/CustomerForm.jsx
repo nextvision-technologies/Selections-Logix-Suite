@@ -15,22 +15,23 @@ import { RecordNotFound } from '../../components/layout/Fallbacks.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
 import { CITY_MAP } from '../../data/geo.js';
-import CityOptions from '../../components/CityOptions.jsx';
+import CitySelect, { CityPicker } from '../../components/CitySelect.jsx';
+import PriceBreakdown from '../../components/PriceBreakdown.jsx';
 import ServerErrorBox from '../../components/ServerErrorBox.jsx';
 import { useData } from '../../store/dataStore.js';
-import { formatCnic, fmtCurrency, fmtDate } from '../../utils/format.js';
+import { formatCnic, fmtDate } from '../../utils/format.js';
 import { syncFromDb } from '../../hooks/useDbSync.js';
 import { prepareDocuments } from '../../utils/pdfCompress.js';
 import { useFormDraft } from '../../hooks/useFormDraft.js';
 import {
-  DEFAULT_SLAB_CARD, FLAT_UP_TO, PAYMENT_TERMS, isFlatPlan, SERVICES, SLAB_ZONES, isSlabCard, normalizePlans, paymentTermsFor, quote, SHIPPING_PLANS,
+  DEFAULT_SLAB_CARD, FLAT_UP_TO, PAYMENT_TERMS, isFlatPlan, SERVICES, SLAB_ZONES, customTaxesOf, codTaxes, extraTaxes, isSlabCard, normalizePlans, paymentTermsFor, quote, SHIPPING_PLANS,
 } from '../../utils/pricing.js';
 import {
   BUSINESS_NAME_MESSAGE, IBAN_MESSAGE, NTN_MESSAGE, PASSWORD_MESSAGE, cleanNtnInput, cleanPhoneInput, isBusinessName, isEmail, isIban, isNtn,
   isStrongPassword, normalizeIban, phoneInputProps, zCnicOptional, zEmailOptional, zPersonName, zPersonNameOptional, zPhone, zPhoneOptional,
 } from '../../utils/validation.js';
 import {
-  DOC_TYPES, RATE_CARDS, createUser, deleteCustomerDoc, docDownloadUrl, findProfileByEmail, getCustomer, listBanks, listBranches,
+  DOC_TYPES, createUser, deleteCustomerDoc, docDownloadUrl, findProfileByEmail, getCustomer, listBanks, listBranches,
   saveCustomer, uploadCustomerDoc, validateDoc,
 } from '../../lib/api.js';
 
@@ -93,6 +94,14 @@ const bankSchema = z.object({ bank_name: z.string(), account_title: z.string(), 
 
 const pctField = (label) => z.string().trim().refine((v) => v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 100), `${label} must be a number from 0 to 100, or empty`);
 
+const MAX_TAXES = 10;
+const blankTax = (t) => !t || (!String(t.name ?? '').trim() && !String(t.pct ?? '').trim());
+const taxSchema = z.object({ name: opt('Tax name', 30), pct: pctField('Tax') }).superRefine((t, ctx) => {
+  if (blankTax(t)) return;
+  if (!t.name) ctx.addIssue({ code: 'custom', path: ['name'], message: 'Enter the tax name' });
+  if (!t.pct) ctx.addIssue({ code: 'custom', path: ['pct'], message: 'Enter the tax %' });
+});
+
 const schema = z.object({
   business_name: req('Business name', 120).refine(isBusinessName, BUSINESS_NAME_MESSAGE),
   shipping_plans: z.array(z.string()).min(1, 'Choose at least one shipping plan'),
@@ -111,7 +120,7 @@ const schema = z.object({
   city: z.string().trim(),
   branch_id: req('Branch'),
   banks: z.array(bankSchema).max(MAX_BANKS, `At most ${MAX_BANKS} bank accounts`),
-  rate_card: z.string().min(1, 'Choose how this customer is priced: pick a rate card below'),
+  rate_card: z.string().min(1, 'Rate card is missing'),
   // Custom plan: per shipping plan, a weight-slab card (strings, so an empty box stays empty):
   // { slabs: [{ upTo, city, province, other, cols }], extra: { step, city, province, other, cols }, columns: [{ scope, value }] }.
   // `columns` are extra destinations (a province or a city) with their own prices, kept in each row's `cols`.
@@ -142,6 +151,8 @@ const schema = z.object({
   fuel_pct: pctField('Fuel surcharge'),
   sales_tax_pct: pctField('Sales tax'),
   wht_pct: pctField('Withholding tax'),
+  gst_pct: pctField('GST'),
+  custom_taxes: z.array(taxSchema).max(MAX_TAXES, `At most ${MAX_TAXES} custom taxes`),
   discount_pct: z.coerce.number({ invalid_type_error: 'Enter a number' }).min(0, 'Min 0').max(100, 'Max 100'),
   credit_limit: z.coerce.number({ invalid_type_error: 'Enter a number' }).min(0, 'Cannot be negative').max(100000000, 'Too large'),
   status: z.string(),
@@ -152,6 +163,8 @@ const schema = z.object({
   create_login: z.boolean(),
   login_password: z.string(),
 }).superRefine((v, ctx) => {
+  const taxNames = v.custom_taxes.map((t) => t.name.toLowerCase());
+  taxNames.forEach((n, i) => { if (n && taxNames.indexOf(n) < i) ctx.addIssue({ code: 'custom', path: ['custom_taxes', i, 'name'], message: 'This tax is already added' }); });
   // The same IBAN cannot be added twice.
   const seen = {};
   v.banks.forEach((b, i) => {
@@ -172,7 +185,7 @@ const blankContact = () => ({ name: '', designation: '', phone: '', email: '' })
 
 const EMPTY = {
   business_name: '', shipping_plans: [], payment_types: [], owner_name: '', cnic: '', ntn: '', phone: '', email: '', office_address: '', city: '', branch_id: '',
-  banks: [{ bank_name: '', account_title: '', iban: '' }], rate_card: '', custom_rates: {}, legacy_rates: '', fuel_pct: '', sales_tax_pct: '2', wht_pct: '', discount_pct: 0, credit_limit: 0, status: 'Active', kyc_status: 'Pending', notes: '',
+  banks: [{ bank_name: '', account_title: '', iban: '' }], rate_card: 'Custom', custom_rates: {}, legacy_rates: '', fuel_pct: '', sales_tax_pct: '2', wht_pct: '', gst_pct: '', custom_taxes: [], discount_pct: 0, credit_limit: 0, status: 'Active', kyc_status: 'Pending', notes: '',
   pickups: [blankPickup()], contacts: [blankContact()], create_login: false, login_password: '',
 };
 
@@ -217,7 +230,7 @@ const fromDb = (c) => ({
     ? c.bank_accounts.map((b) => ({ bank_name: s(b.bank_name), account_title: s(b.account_title), iban: s(b.iban) }))
     : [{ bank_name: s(c.bank_name), account_title: s(c.account_title), iban: s(c.iban) }],
   rate_card: c.rate_card || 'Standard', custom_rates: ratesFromDb(c.custom_rates).rates, legacy_rates: ratesFromDb(c.custom_rates).legacy,
-  fuel_pct: pctFromDb(c.fuel_pct), sales_tax_pct: pctFromDb(c.sales_tax_pct), wht_pct: pctFromDb(c.wht_pct), discount_pct: Number(c.discount_pct), credit_limit: Number(c.credit_limit),
+  fuel_pct: pctFromDb(c.fuel_pct), sales_tax_pct: pctFromDb(c.sales_tax_pct), wht_pct: pctFromDb(c.wht_pct), gst_pct: pctFromDb(c.gst_pct), custom_taxes: customTaxesOf(c.custom_taxes).map((t) => ({ name: s(t.name), pct: pctFromDb(t.pct) })), discount_pct: Number(c.discount_pct), credit_limit: Number(c.credit_limit),
   status: c.status, kyc_status: c.kyc_status, notes: s(c.notes),
   pickups: c.pickups?.length ? c.pickups.map((p) => ({
     id: p.id, label: s(p.label), address: p.address, city: p.city, contact_name: s(p.contact_name), phone: s(p.phone),
@@ -267,7 +280,7 @@ const STEPS = [
   {
     title: 'Plans & addresses',
     desc: 'What they ship, how they pay, where riders collect parcels and how they are priced.',
-    fields: ['shipping_plans', 'payment_types', 'pickups', 'rate_card', 'custom_rates', 'fuel_pct', 'sales_tax_pct', 'wht_pct', 'discount_pct', 'credit_limit', 'status', 'kyc_status', 'notes'],
+    fields: ['shipping_plans', 'payment_types', 'pickups', 'rate_card', 'custom_rates', 'fuel_pct', 'sales_tax_pct', 'gst_pct', 'wht_pct', 'custom_taxes', 'discount_pct', 'credit_limit', 'status', 'kyc_status', 'notes'],
   },
   {
     title: 'Contacts, bank & documents',
@@ -277,30 +290,21 @@ const STEPS = [
 ];
 const LAST = STEPS.length - 1;
 
-const RATE_CARD_INFO = {
-  Standard: 'The system rate card prices.',
-  'Merchant Plus': 'System rate card prices, with this customer\'s discount.',
-  'Corporate Contract': 'System rate card prices, with the contract discount.',
-  Custom: 'Your own weight-slab prices: within city, same province and other provinces.'
-};
-const RATE_CARD_ORDER = ['Custom', 'Standard', 'Merchant Plus', 'Corporate Contract'];
 // A price box counts only when something is typed in it (untouched boxes are undefined).
 const hasValue = (x) => x !== undefined && x !== null && String(x).trim() !== '';
-const SERVICE_COLS = [['sameDay', 'Same day'], ['nextDay', 'Next day'], ['economy', 'Standard'], ['international', 'International']];
-const ZONE_ROWS = [['A', 'Same city'], ['B', 'Same province'], ['C', 'Other provinces'], ['X', 'Cross-border']];
 
 // Names used when listing what to fix.
 const FIELD_LABELS = {
   business_name: 'Business name', owner_name: 'Owner name', cnic: 'CNIC', ntn: 'NTN', phone: 'Phone #', email: 'Email', city: 'City',
   office_address: 'Office address', branch_id: 'Branch', login_password: 'Login password', shipping_plans: 'Shipping plan',
-  payment_types: 'Payment type', rate_card: 'Rate card', custom_rates: 'Custom prices', fuel_pct: 'Fuel surcharge %', sales_tax_pct: 'Sales tax %', wht_pct: 'Withholding tax %', discount_pct: 'Discount %', credit_limit: 'Credit limit',
+  payment_types: 'Payment type', rate_card: 'Rate card', custom_rates: 'Custom prices', fuel_pct: 'Fuel surcharge %', sales_tax_pct: 'Sales tax %', wht_pct: 'Withholding tax %', gst_pct: 'GST %', custom_taxes: 'Custom taxes', discount_pct: 'Discount %', credit_limit: 'Credit limit',
   status: 'Status', kyc_status: 'KYC', notes: 'Notes', pickups: 'Pickup addresses', contacts: 'Points of contact', banks: 'Bank accounts',
 };
-const GROUP_LABELS = { pickups: 'Pickup', contacts: 'Contact', banks: 'Bank account' };
+const GROUP_LABELS = { pickups: 'Pickup', contacts: 'Contact', banks: 'Bank account', custom_taxes: 'Custom tax' };
 const SUB_LABELS = {
   label: 'Label', address: 'Pickup address', city: 'City', contact_name: 'Contact person', phone: 'Phone #', return_address: 'Return address',
   return_city: 'Return city', return_phone: 'Return phone #', name: 'Name', designation: 'Designation', email: 'Email',
-  bank_name: 'Bank name', account_title: 'Account title', iban: 'IBAN',
+  bank_name: 'Bank name', account_title: 'Account title', iban: 'IBAN', pct: 'Tax %',
 };
 const labelFor = (path) => {
   const [top, a, b] = path.split('.');
@@ -332,13 +336,6 @@ function listErrors(errors, prefix = '') {
   });
   return out;
 }
-
-const CitySelect = ({ id, className, ...reg }) => (
-  <select id={id} className={className} {...reg}>
-    <option value="">Select...</option>
-    <CityOptions />
-  </select>
-);
 
 const Select = ({ options, placeholder = 'Select...' }) => ({ id, className, ...reg }) => (
   <select id={id} className={className} {...reg}>
@@ -373,9 +370,12 @@ export function CustomerForm() {
   const [saveError, setSaveError] = useState(null); // the server's real reason when a save fails
 
   const { register, control, handleSubmit, watch, reset, setValue, getValues, setError, clearErrors, trigger, setFocus, formState: { errors } } = useForm({ resolver: zodResolver(schema), defaultValues: { ...EMPTY, create_login: !isEdit && isAdmin }, mode: 'onTouched' });
+  // City boxes with a search, drawn inside <Field>.
+  const citySelect = ({ id: fieldId, name }) => <CitySelect id={fieldId} name={name} control={control} />;
   const pickups = useFieldArray({ control, name: 'pickups' });
   const contacts = useFieldArray({ control, name: 'contacts' });
   const bankRows = useFieldArray({ control, name: 'banks' });
+  const taxRows = useFieldArray({ control, name: 'custom_taxes' });
 
   useEffect(() => {
     let live = true;
@@ -399,7 +399,8 @@ export function CustomerForm() {
         if (!live) return;
         if (saved || files.length) {
           skipCityEffect.current = true; // keep the restored branch, do not re-derive it from the city
-          reset({ ...base, ...(saved?.values || {}), login_password: '' });
+          // A draft cannot change how a customer is priced: new customers are always on custom prices.
+          reset({ ...base, ...(saved?.values || {}), rate_card: isEdit ? saved?.values?.rate_card || base.rate_card : 'Custom', login_password: '' });
           setPending(files);
           setRestoredAt(saved?.savedAt || new Date().toISOString());
         } else {
@@ -514,16 +515,6 @@ export function CustomerForm() {
     if (needsDefaults) setValue(`custom_rates.${activePlan}`, blankSlabCard(activePlan), { shouldDirty: true });
     // eslint-disable-next-line
   }, [needsDefaults, activePlan]);
-  // Standard (system card) next-day price at a weight, for a sample lane in each zone (placeholders).
-  const standardSlab = (zoneId, weight) => {
-    const from = CITY_MAP[watch('city')] ? watch('city') : 'Lahore';
-    const home = CITY_MAP[from];
-    const all = Object.values(CITY_MAP).filter((c) => c.country === home.country);
-    const to = zoneId === 'A' ? from : zoneId === 'B' ? all.find((c) => c.region === home.region && c.name !== from)?.name : all.find((c) => c.region !== home.region)?.name;
-    if (!to) return 0;
-    const q = quote({ originCity: from, destCity: to, service: 'next-day', weight }, systemCard, { discountPct });
-    return q.base + q.weight;
-  };
   // Destination columns: a province or a city that gets its own prices (e.g. Sindh, or just Multan).
   const homeCity = CITY_MAP[watch('city')] || CITY_MAP.Lahore;
   const domestic = Object.values(CITY_MAP).filter((c) => c.country === homeCity.country);
@@ -570,13 +561,16 @@ export function CustomerForm() {
     { originCity: calc.from, destCity: calc.to, service: calc.service, weight: Number(calc.weight) || 0.5, cod: Number(calc.cod) || 0, plan: calc.plan },
     systemCard,
     {
+      account: true,
       discountPct,
       customRates: rateCard === 'Custom' ? customRates : null,
       fuelPct: pctOrNullClient(watch('fuel_pct')),
-      taxPct: pctOrNullClient(watch('sales_tax_pct')),
+      extraTaxes: extraTaxes(watch('gst_pct'), watch('custom_taxes')),
     },
   );
-  const liveWht = Math.round(((Number(calc.cod) || 0) * whtPct) / 100);
+  const salesPct = Number(watch('sales_tax_pct')) || 0;
+  const liveCodTax = codTaxes(calc.plan, calc.cod, salesPct, whtPct); // taken from the COD at payout
+  const codPlan = chosenPlans.some((x) => x.value === 'cod'); // sales and withholding tax are for COD services only
   // The "enter at least one price" message goes as soon as a price is typed.
   const customKey = JSON.stringify(watch('custom_rates') || {});
   useEffect(() => {
@@ -630,7 +624,7 @@ export function CustomerForm() {
     if (step === 1 && getValues('rate_card') === 'Custom') {
       const plans = getValues('shipping_plans') || [];
       const any = Object.entries(getValues('custom_rates') || {}).some(([pl, card]) => plans.includes(pl) && slabFilled(card) > 0) || Boolean(getValues('legacy_rates'));
-      if (!any) { setError('custom_rates', { type: 'custom', message: 'Enter at least one price in the custom plan table, or choose another rate card' }); ratesOk = false; }
+      if (!any) { setError('custom_rates', { type: 'custom', message: 'Enter at least one price in the custom price table' }); ratesOk = false; }
     }
     if (ok && loginOk && ratesOk) goTo(Math.min(step + 1, LAST));
     else announce(step);
@@ -819,7 +813,7 @@ export function CustomerForm() {
                     )}
                   </div>
                 )}
-                <Field label="City" name="city" register={register} error={errors.city}>{CitySelect}</Field>
+                <Field label="City" name="city" register={register} error={errors.city}>{citySelect}</Field>
                 <Field label="Office address" name="office_address" register={register} error={errors.office_address} className="sm:col-span-2" placeholder="Office no., building, street, area, e.g. Office 7, Main Boulevard, Gulberg III" maxLength={250} />
                 <Field label="Branch" name="branch_id" required register={register} error={errors.branch_id}>
                   {(p) => (isAdmin
@@ -888,9 +882,8 @@ export function CustomerForm() {
                         Pickup {i + 1}{i === 0 && <span className="rounded-full bg-primary-light px-2 py-0.5 text-[10px] text-primary-dark">Default</span>}
                       </legend>
                       <div className="grid gap-3 sm:grid-cols-2">
-                        <Field label="Label" name={`pickups.${i}.label`} register={register} error={err(`pickups.${i}.label`)} placeholder="e.g. Main warehouse" />
-                        <Field label="City" name={`pickups.${i}.city`} required register={register} error={err(`pickups.${i}.city`)}>{CitySelect}</Field>
-                        <Field label="Pickup address" name={`pickups.${i}.address`} required register={register} error={err(`pickups.${i}.address`)} className="sm:col-span-2" placeholder="Where the rider collects parcels: shop / warehouse, street, area" maxLength={250} />
+                        <Field label="City" name={`pickups.${i}.city`} required register={register} error={err(`pickups.${i}.city`)}>{citySelect}</Field>
+                        <Field label="Pickup address" name={`pickups.${i}.address`} required register={register} error={err(`pickups.${i}.address`)} placeholder="Where the rider collects parcels: shop / warehouse, street, area" maxLength={250} />
                         <Field label="Contact person" name={`pickups.${i}.contact_name`} register={register} error={err(`pickups.${i}.contact_name`)} placeholder="Who hands over parcels (optional)" maxLength={80} />
                         <Field label="Phone #" name={`pickups.${i}.phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.phone`)} />
                         <label className="flex items-center gap-2 text-sm sm:col-span-2">
@@ -900,7 +893,7 @@ export function CustomerForm() {
                         {!same && (
                           <>
                             <Field label="Return address" name={`pickups.${i}.return_address`} required register={register} error={err(`pickups.${i}.return_address`)} className="sm:col-span-2" placeholder="Where returned (RTO) parcels go back to" maxLength={250} />
-                            <Field label="Return city" name={`pickups.${i}.return_city`} required register={register} error={err(`pickups.${i}.return_city`)}>{CitySelect}</Field>
+                            <Field label="Return city" name={`pickups.${i}.return_city`} required register={register} error={err(`pickups.${i}.return_city`)}>{citySelect}</Field>
                             <Field label="Return phone #" name={`pickups.${i}.return_phone`} {...phoneInputProps} format={cleanPhoneInput} register={register} error={err(`pickups.${i}.return_phone`)} />
                           </>
                         )}
@@ -914,21 +907,16 @@ export function CustomerForm() {
               </div>
             </Card>
             <Card title="Rate card & account terms">
-              <fieldset>
-                <legend className="label">Rate card<span className="text-danger"> *</span> <span className="font-normal text-ink-muted">(choose one; it decides the delivery price)</span></legend>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {RATE_CARD_ORDER.map((r) => (
-                    <label key={r} className={clsx('flex cursor-pointer gap-2 rounded-xl border p-3 text-sm transition', rateCard === r ? 'border-primary-hover bg-primary-light ring-1 ring-primary-hover' : 'border-line hover:bg-surface', errors.rate_card && 'border-danger')}>
-                      <input type="radio" value={r} className="mt-0.5 h-4 w-4 shrink-0 accent-primary-hover" {...register('rate_card')} />
-                      <span><span className="block font-semibold">{r === 'Custom' ? 'Custom (weight slabs)' : r}</span><span className="text-xs text-ink-muted">{RATE_CARD_INFO[r]}</span></span>
-                    </label>
-                  ))}
+              {/* A customer pays only their own prices. An older customer has none until someone switches them, so they cannot book. */}
+              {rateCard !== 'Custom' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span className="font-medium text-danger">No rate is set for this customer, so they cannot book yet.</span>
+                  <button type="button" className="btn-outline btn-sm" onClick={() => setValue('rate_card', 'Custom', { shouldDirty: true })}>Use custom prices</button>
                 </div>
-                <FieldError message={errors.rate_card?.message} />
-              </fieldset>
+              )}
 
               {rateCard === 'Custom' && (
-                <div className="mt-4 overflow-hidden rounded-xl border border-primary/60">
+                <div className="overflow-hidden rounded-xl border border-primary/60">
                   <p className="border-b border-primary/40 bg-primary-light px-4 py-2 text-xs font-semibold text-primary-dark">
                     Custom rate card (PKR): the delivery price by parcel weight, for each shipping plan this customer uses. It starts with the
                     company&apos;s standard slab prices; change any price for this customer. It applies to every domestic service; international
@@ -991,11 +979,10 @@ export function CustomerForm() {
                                         <input type="number" min={0.1} step={0.5} inputMode="decimal" aria-label={`Weight row ${i + 1} (kg)`} aria-invalid={!!e.upTo} className={clsx('input !h-9 w-28 tabular font-semibold', e.upTo && 'input-error')} {...register(`${base}.upTo`)} />
                                       )}
                                     </td>
-                                    {SLAB_ZONES.map(([k, zoneId]) => {
-                                      const std = !flat && w > 0 ? standardSlab(zoneId, w) : 0;
+                                    {SLAB_ZONES.map(([k]) => {
                                       return (
                                         <td key={k} className="px-3 py-1.5">
-                                          <input type="number" min={0} inputMode="decimal" placeholder={flat ? 'Truck price' : std ? `Std ${std}` : 'Standard'} aria-label={flat ? `Truck price ${k}` : `${w} kg ${k} price`} aria-invalid={!!e[k]} className={clsx('input !h-9 tabular', e[k] && 'input-error')} {...register(`${base}.${k}`)} />
+                                          <input type="number" min={0} inputMode="decimal" placeholder={flat ? 'Truck price' : 'Enter price'} aria-label={flat ? `Truck price ${k}` : `${w} kg ${k} price`} aria-invalid={!!e[k]} className={clsx('input !h-9 tabular', e[k] && 'input-error')} {...register(`${base}.${k}`)} />
                                         </td>
                                       );
                                     })}
@@ -1004,7 +991,7 @@ export function CustomerForm() {
                                       const ce = e.cols?.[ci];
                                       return (
                                         <td key={`${c.scope}:${c.value}`} className="bg-amber-50/40 px-3 py-1.5">
-                                          <input type="number" min={0} inputMode="decimal" placeholder={hasValue(fb) ? `= ${fb}` : 'Standard'} aria-label={`${w} kg ${c.value} price`} aria-invalid={!!ce} className={clsx('input !h-9 tabular', ce && 'input-error')} {...register(`${base}.cols.${ci}`)} />
+                                          <input type="number" min={0} inputMode="decimal" placeholder={hasValue(fb) ? `= ${fb}` : 'Enter price'} aria-label={`${w} kg ${c.value} price`} aria-invalid={!!ce} className={clsx('input !h-9 tabular', ce && 'input-error')} {...register(`${base}.cols.${ci}`)} />
                                         </td>
                                       );
                                     })}
@@ -1029,7 +1016,7 @@ export function CustomerForm() {
                                   const e = errors.custom_rates?.[activePlan]?.extra?.[k];
                                   return (
                                     <td key={k} className="px-3 py-1.5">
-                                      <input type="number" min={0} inputMode="decimal" placeholder="Standard" aria-label={`Additional weight ${k} price`} aria-invalid={!!e} className={clsx('input !h-9 tabular', e && 'input-error')} {...register(`custom_rates.${activePlan}.extra.${k}`)} />
+                                      <input type="number" min={0} inputMode="decimal" placeholder="Enter price" aria-label={`Additional weight ${k} price`} aria-invalid={!!e} className={clsx('input !h-9 tabular', e && 'input-error')} {...register(`custom_rates.${activePlan}.extra.${k}`)} />
                                     </td>
                                   );
                                 })}
@@ -1038,7 +1025,7 @@ export function CustomerForm() {
                                   const ce = errors.custom_rates?.[activePlan]?.extra?.cols?.[ci];
                                   return (
                                     <td key={`${c.scope}:${c.value}`} className="px-3 py-1.5">
-                                      <input type="number" min={0} inputMode="decimal" placeholder={hasValue(fb) ? `= ${fb}` : 'Standard'} aria-label={`Additional weight ${c.value} price`} aria-invalid={!!ce} className={clsx('input !h-9 tabular', ce && 'input-error')} {...register(`custom_rates.${activePlan}.extra.cols.${ci}`)} />
+                                      <input type="number" min={0} inputMode="decimal" placeholder={hasValue(fb) ? `= ${fb}` : 'Enter price'} aria-label={`Additional weight ${c.value} price`} aria-invalid={!!ce} className={clsx('input !h-9 tabular', ce && 'input-error')} {...register(`custom_rates.${activePlan}.extra.cols.${ci}`)} />
                                     </td>
                                   );
                                 })}
@@ -1075,7 +1062,7 @@ export function CustomerForm() {
                             </label>
                             <p className="w-full text-xs text-ink-muted">
                               A city column wins over its province column, which wins over the three zone columns; an empty box uses the price shown in it.
-                              Fuel surcharge, packing charges, COD fee, remote area and sales tax are added on top (see the live price check).
+                              The fuel surcharge and taxes set below, and packing charges, are added on top (see the live price check).
                             </p>
                           </div>
                         </div>
@@ -1086,37 +1073,25 @@ export function CustomerForm() {
                 </div>
               )}
 
-              {rateCard && rateCard !== 'Custom' && (
-                <div className="mt-4 overflow-hidden rounded-xl border border-line">
-                  <p className="border-b border-line bg-slate-50 px-4 py-2 text-xs font-semibold text-ink-muted">
-                    Price for the first 0.5 kg (PKR){discountPct > 0 ? `, after the ${discountPct}% discount` : ''}. Extra weight follows the weight slabs.
-                  </p>
-                  <div className="scroll-thin overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="text-xs text-ink-muted"><tr><th className="px-4 py-2 text-start font-semibold">Delivery to</th>{SERVICE_COLS.map(([, l]) => <th key={l} className="px-4 py-2 text-end font-semibold">{l}</th>)}</tr></thead>
-                      <tbody>
-                        {ZONE_ROWS.map(([id, label]) => {
-                          const z = systemCard.zones.find((x) => x.id === id) || {};
-                          return (
-                            <tr key={id} className="border-t border-line/70">
-                              <td className="px-4 py-2 font-medium">{label} <span className="text-xs text-ink-muted">(Zone {id})</span></td>
-                              {SERVICE_COLS.map(([k]) => <td key={k} className="px-4 py-2 text-end tabular">{Number(z[k]) > 0 ? `Rs ${Math.round(Number(z[k]) * (1 - discountPct / 100)).toLocaleString('en-US')}` : <span className="text-slate-300">-</span>}</td>)}
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
               <p className="eyebrow mt-6">Surcharges &amp; taxes</p>
-              <div className="mt-2 grid gap-3 sm:grid-cols-3">
-                <Field label="Fuel surcharge %" name="fuel_pct" type="number" step="0.5" register={register} error={errors.fuel_pct} placeholder={`Rate card: ${systemCard.fuelPct}%`} />
-                <Field label="Sales tax % (on delivery charges)" name="sales_tax_pct" type="number" step="0.5" register={register} error={errors.sales_tax_pct} placeholder={`Rate card: ${systemCard.taxPct}%`} />
-                <Field label="Withholding income tax % (on COD)" name="wht_pct" type="number" step="0.5" register={register} error={errors.wht_pct} placeholder="0" />
+              <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Field label="Fuel surcharge %" name="fuel_pct" type="number" step="0.5" register={register} error={errors.fuel_pct} placeholder="0" />
+                {codPlan && <Field label="Sales tax % (COD)" name="sales_tax_pct" type="number" step="0.5" register={register} error={errors.sales_tax_pct} placeholder="0" />}
+                {codPlan && <Field label="Withholding tax % (COD)" name="wht_pct" type="number" step="0.5" register={register} error={errors.wht_pct} placeholder="0" />}
+                <Field label="GST % (on total)" name="gst_pct" type="number" step="0.5" register={register} error={errors.gst_pct} placeholder="0" />
               </div>
-              <p className="mt-1 text-xs text-ink-muted">Empty fuel or sales tax uses the rate card. Withholding tax is taken from the COD collected when the customer is paid out.</p>
+              {taxRows.fields.map((f, i) => (
+                <div key={f.id} className="mt-3 grid grid-cols-[1fr_1fr_auto] items-start gap-3">
+                  <Field label="Tax name" name={`custom_taxes.${i}.name`} register={register} error={err(`custom_taxes.${i}.name`)} placeholder="e.g. Service tax" maxLength={30} />
+                  <Field label="Tax %" name={`custom_taxes.${i}.pct`} type="number" step="0.5" register={register} error={err(`custom_taxes.${i}.pct`)} placeholder="0" />
+                  <button type="button" className="btn-ghost btn-sm mt-7 !p-2 text-danger" aria-label={`Remove custom tax ${i + 1}`} onClick={() => taxRows.remove(i)}><Trash2 size={16} aria-hidden /></button>
+                </div>
+              ))}
+              <FieldError message={errors.custom_taxes?.message || errors.custom_taxes?.root?.message} />
+              {taxRows.fields.length < MAX_TAXES && (
+                <button type="button" className="btn-outline btn-sm mt-3" onClick={() => taxRows.append({ name: '', pct: '' })}><Plus size={14} aria-hidden /> Add custom tax</button>
+              )}
+              <p className="mt-1 text-xs text-ink-muted">{codPlan ? 'Sales tax and withholding tax are taken from the COD amount only, when the customer is paid out.' : ''}</p>
 
               {/* Live check: the same pricing the booking form and server use, with this form's values. */}
               <div className="mt-5 overflow-hidden rounded-xl border border-red-200 bg-red-50/40">
@@ -1128,12 +1103,12 @@ export function CustomerForm() {
                         {(chosenPlans.length ? chosenPlans : SHIPPING_PLANS).map((pl) => <option key={pl.value} value={pl.value}>{pl.label}</option>)}
                       </select>
                     </label>
-                    <label className="text-xs font-semibold text-slate-700">From
-                      <select className="input mt-1" value={calc.from} onChange={(e) => setCalc((c) => ({ ...c, from: e.target.value }))}><CityOptions /></select>
-                    </label>
-                    <label className="text-xs font-semibold text-slate-700">To
-                      <select className="input mt-1" value={calc.to} onChange={(e) => setCalc((c) => ({ ...c, to: e.target.value }))}><CityOptions /></select>
-                    </label>
+                    <div className="min-w-0 text-xs font-semibold text-slate-700"><label htmlFor="calc-from" className="mb-1 block">From</label>
+                      <CityPicker id="calc-from" value={calc.from} onChange={(city) => setCalc((c) => ({ ...c, from: city }))} />
+                    </div>
+                    <div className="min-w-0 text-xs font-semibold text-slate-700"><label htmlFor="calc-to" className="mb-1 block">To</label>
+                      <CityPicker id="calc-to" value={calc.to} onChange={(city) => setCalc((c) => ({ ...c, to: city }))} />
+                    </div>
                     <label className="text-xs font-semibold text-slate-700">Service
                       <select className="input mt-1" value={calc.service} onChange={(e) => setCalc((c) => ({ ...c, service: e.target.value }))}>{SERVICES.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</select>
                     </label>
@@ -1144,25 +1119,7 @@ export function CustomerForm() {
                       <input type="number" min={0} className="input mt-1" value={calc.cod} onChange={(e) => setCalc((c) => ({ ...c, cod: e.target.value }))} />
                     </label>
                   </div>
-                  <div className="rounded-xl bg-white p-4 text-sm shadow-card ring-1 ring-line">
-                    {[
-                      [live.flatRate ? `Truck price (custom${live.slabColumn ? ` · ${live.slabColumn}` : ''})` : `Base freight${live.slabUpTo ? ` (custom${live.slabColumn ? ` · ${live.slabColumn}` : ''}, up to ${live.slabUpTo} kg)` : live.customRate ? ' (custom price)' : ''}`, live.base],
-                      [live.slabUpTo ? 'Additional weight' : 'Extra weight', live.weight],
-                      [`Fuel surcharge (${live.fuelPct}%)`, live.fuel],
-                      ['Remote area', live.remote],
-                      ['COD fee', live.codFee],
-                      [`Sales tax (${live.taxPct}%)`, live.tax],
-                    ].filter(([, n]) => n).map(([l, n]) => <p key={l} className="flex justify-between py-0.5"><span className="text-ink-muted">{l}</span><span className="tabular">{fmtCurrency(n)}</span></p>)}
-                    <p className="mt-1 flex justify-between border-t border-line pt-2 font-bold"><span>Delivery charges</span><span className="tabular">{fmtCurrency(live.total)}</span></p>
-                    {Number(calc.cod) > 0 && (
-                      <div className="mt-3 rounded-lg bg-slate-50 p-2.5 text-xs">
-                        <p className="flex justify-between"><span>COD collected</span><span className="tabular">{fmtCurrency(Number(calc.cod))}</span></p>
-                        <p className="flex justify-between"><span>Less delivery charges</span><span className="tabular">-{fmtCurrency(live.total)}</span></p>
-                        {whtPct > 0 && <p className="flex justify-between"><span>Less withholding tax ({whtPct}%)</span><span className="tabular">-{fmtCurrency(liveWht)}</span></p>}
-                        <p className="mt-1 flex justify-between border-t border-line pt-1 font-bold"><span>Paid to customer</span><span className="tabular">{fmtCurrency(Number(calc.cod) - live.total - liveWht)}</span></p>
-                      </div>
-                    )}
-                  </div>
+                  <PriceBreakdown q={live} cod={Number(calc.cod) || 0} codTax={liveCodTax} salesPct={salesPct} whtPct={whtPct} />
                 </div>
               </div>
 
@@ -1174,7 +1131,7 @@ export function CustomerForm() {
                 <Field label="KYC" name="kyc_status" register={register} error={errors.kyc_status}>{(p) => <select {...p}>{['Pending', 'Verified', 'Rejected'].map((r) => <option key={r}>{r}</option>)}</select>}</Field>
                 <Field label="Notes" name="notes" register={register} error={errors.notes} className="sm:col-span-2 lg:col-span-4">{(p) => <textarea rows={3} {...p} />}</Field>
               </div>
-              {rateCard === 'Custom' && discountPct > 0 && <p className="mt-2 text-xs text-ink-muted">The discount applies where no custom price is set.</p>}
+              {rateCard === 'Custom' && discountPct > 0 && <p className="mt-2 text-xs text-ink-muted">The discount applies to international parcels only.</p>}
             </Card>
         </div>
       )}

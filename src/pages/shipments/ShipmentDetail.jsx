@@ -21,7 +21,9 @@ const DOCS = [
   ['return', 'Return Slip', ReturnSlip, 'a5'],
 ];
 
-const CHARGE_LINES = [['base', 'Base freight'], ['weight', 'Extra weight'], ['fuel', 'Fuel surcharge'], ['remote', 'Remote area'], ['codFee', 'COD fee'], ['insurance', 'Insurance'], ['packaging', 'Packaging'], ['tax', 'Tax']];
+// Freight is saved as base + weight; show it as one amount, as on the booking page.
+const chargeOf = (charges, k) => (k === 'base' ? (charges.base || 0) + (charges.weight || 0) : charges[k]);
+const CHARGE_LINES = [['base', 'Base freight'], ['fuel', 'Fuel surcharge'], ['remote', 'Remote area'], ['codFee', 'COD fee'], ['insurance', 'Insurance'], ['packaging', 'Packaging'], ['tax', 'Tax']];
 
 function StatusModal({ shipment: s, open, onClose }) {
   const changeStatus = useData((st) => st.changeStatus);
@@ -208,8 +210,14 @@ export function ShipmentDetail() {
           </Card>
 
           <Card title="Charges">
-            {CHARGE_LINES.filter(([k]) => s.charges[k]).map(([k, label]) => (
-              <div key={k} className="flex justify-between py-1 text-sm"><span className="text-ink-muted">{label}</span><span className="tabular-nums">{money(s.charges[k], s.currency)}</span></div>
+            {CHARGE_LINES.filter(([k]) => chargeOf(s.charges, k) && !(k === 'tax' && s.charges.taxLines?.length)).map(([k, label]) => (
+              <div key={k} className="flex justify-between py-1 text-sm"><span className="text-ink-muted">{label}</span><span className="tabular-nums">{money(chargeOf(s.charges, k), s.currency)}</span></div>
+            ))}
+            {(s.charges.extraLines || []).map((x, i) => (
+              <div key={`x${i}`} className="flex justify-between py-1 text-sm"><span className="text-ink-muted">{x.name}</span><span className="tabular-nums">{money(x.amount, s.currency)}</span></div>
+            ))}
+            {(s.charges.taxLines || []).filter((t) => t.amount).map((t, i) => (
+              <div key={i} className="flex justify-between py-1 text-sm"><span className="text-ink-muted">{t.name} ({t.pct}%)</span><span className="tabular-nums">{money(t.amount, s.currency)}</span></div>
             ))}
             <div className="mt-1 flex justify-between border-t border-line pt-2 font-bold"><span>Total</span><span className="tabular-nums">{money(s.charges.total, s.currency)}</span></div>
           </Card>
@@ -219,6 +227,8 @@ export function ShipmentDetail() {
               <dl className="grid grid-cols-2 gap-3">
                 <KV label="Amount"><span className="text-danger">{fmtCurrency(s.cod, s.currency)}</span></KV>
                 <KV label="Status"><StatusBadge status={s.codStatus} /></KV>
+                {s.charges.codSalesPct > 0 && <KV label={`Sales tax (${s.charges.codSalesPct}%)`}>{fmtCurrency(Math.round((s.cod * s.charges.codSalesPct) / 100), s.currency)}</KV>}
+                {s.charges.codWhtPct > 0 && <KV label={`Withholding tax (${s.charges.codWhtPct}%)`}>{fmtCurrency(Math.round((s.cod * s.charges.codWhtPct) / 100), s.currency)}</KV>}
                 {txn && <KV label="Transaction">{txn.id}</KV>}
                 {txn && <KV label="Collected">{fmtDate(txn.collectedAt)}</KV>}
               </dl>

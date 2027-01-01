@@ -1,4 +1,4 @@
-// City picker with a search box, for react-hook-form. Type part of a name (or the city code) and
+// City picker with a search box, for react-hook-form (SearchSelect: the same box for any long list). Type part of a name (or the city code) and
 // choose with the mouse, or with the arrow keys and Enter.
 // With `nearCity` (a branch's city) only the cities of that city's region are listed, i.e. those
 // with the same reporting city.
@@ -25,8 +25,32 @@ function cityGroups(nearCity, query) {
   return found.length ? [['Results', found]] : [];
 }
 
-export default function CitySelect({ name, control, nearCity }) {
+/** The same for a list of options: [{ value, label, group? }]. Groups keep their heading while searching. */
+function optionGroups(options, query) {
+  const q = query.trim().toLowerCase();
+  const rank = (o) => (o.label.toLowerCase().startsWith(q) ? 0 : 1);
+  const groups = new Map();
+  options.filter((o) => o.label.toLowerCase().includes(q)).forEach((o) => {
+    const key = o.group || (q ? 'Results' : 'All');
+    groups.set(key, [...(groups.get(key) || []), o]);
+  });
+  return [...groups].map(([heading, list]) => [heading, (q ? list.sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label)) : list).map((o) => o.value)]);
+}
+
+/** A searchable dropdown for a form field with many options. */
+export function SearchSelect({ name, control, id = name, options, disabled }) {
   const { field, fieldState } = useController({ name, control });
+  return <CityPicker id={id} value={field.value} onChange={field.onChange} onBlur={field.onBlur} fieldRef={field.ref} error={fieldState.error} options={options} disabled={disabled} />;
+}
+
+/** The city box of a form field (react-hook-form). */
+export default function CitySelect({ name, control, nearCity, id = name }) {
+  const { field, fieldState } = useController({ name, control });
+  return <CityPicker id={id} value={field.value} onChange={field.onChange} onBlur={field.onBlur} fieldRef={field.ref} error={fieldState.error} nearCity={nearCity} />;
+}
+
+/** The same box for any value, with its own search. */
+export function CityPicker({ id, value, onChange, onBlur, fieldRef, error, nearCity, options, disabled }) {
   const citiesVersion = useData((s) => s.citiesVersion); // the Cities page can change the list
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -34,18 +58,21 @@ export default function CitySelect({ name, control, nearCity }) {
   const [style, setStyle] = useState(null);
   const button = useRef(null);
   const panel = useRef(null);
-  const listId = `${name}-list`;
+  const listId = `${id}-list`;
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const groups = useMemo(() => (open ? cityGroups(nearCity, query) : []), [open, nearCity, query, citiesVersion]);
+  const groups = useMemo(() => (!open ? [] : options ? optionGroups(options, query) : cityGroups(nearCity, query)), [open, nearCity, query, citiesVersion, options]);
+  const labels = useMemo(() => (options ? new Map(options.map((o) => [o.value, o.label])) : null), [options]);
+  const labelOf = (v) => (labels ? labels.get(v) ?? v : v);
+  const noun = options ? 'Search...' : 'Search city...';
   const flat = useMemo(() => groups.flatMap(([, names]) => names), [groups]);
 
   const show = () => { setQuery(''); setOpen(true); };
   const close = (refocus) => { setOpen(false); if (refocus) button.current?.focus(); };
-  const pick = (city) => { field.onChange(city); close(true); };
+  const pick = (city) => { onChange(city); close(true); };
 
   // Start on the chosen city; while searching, on the best match.
-  useEffect(() => { setActive(query ? 0 : Math.max(flat.indexOf(field.value), 0)); }, [flat]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setActive(query ? 0 : Math.max(flat.indexOf(value), 0)); }, [flat]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [open, active, flat, listId]);
@@ -87,18 +114,20 @@ export default function CitySelect({ name, control, nearCity }) {
   return (
     <>
       <button
-        id={name}
-        ref={(el) => { button.current = el; field.ref(el); }}
+        id={id}
+        ref={(el) => { button.current = el; fieldRef?.(el); }}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-invalid={!!fieldState.error}
-        className={clsx('input flex items-center justify-between gap-2 text-start', fieldState.error && 'input-error')}
+        aria-invalid={!!error}
+        disabled={disabled}
+        data-autofocus
+        className={clsx('input flex items-center justify-between gap-2 text-start', error && 'input-error')}
         onClick={() => (open ? close() : show())}
         onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); show(); } }}
-        onBlur={field.onBlur}
+        onBlur={onBlur}
       >
-        <span className={clsx('truncate', !field.value && 'text-ink-muted')}>{field.value || 'Select...'}</span>
+        <span className={clsx('truncate', !value && 'text-ink-muted')}>{value ? labelOf(value) : 'Select...'}</span>
         <ChevronDown size={16} className="shrink-0 text-ink-muted" aria-hidden />
       </button>
       {open && style && createPortal(
@@ -109,19 +138,19 @@ export default function CitySelect({ name, control, nearCity }) {
               autoFocus
               type="text"
               role="combobox"
-              aria-label="Search city"
+              aria-label={options ? 'Search' : 'Search city'}
               aria-expanded
               aria-controls={listId}
               aria-activedescendant={flat.length ? `${listId}-${active}` : undefined}
               autoComplete="off"
               className="input !ps-9"
-              placeholder="Search city..."
+              placeholder={noun}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={onKeyDown}
             />
           </div>
-          <div id={listId} role="listbox" aria-label="Cities" className="scroll-thin flex-1 overflow-y-auto p-1">
+          <div id={listId} role="listbox" aria-label={options ? 'Options' : 'Cities'} className="scroll-thin flex-1 overflow-y-auto p-1">
             {groups.map(([heading, names]) => (
               <div key={heading} role="group" aria-label={heading}>
                 <p className="px-2 py-1 text-xs font-semibold text-ink-muted">{heading} ({names.length})</p>
@@ -133,19 +162,19 @@ export default function CitySelect({ name, control, nearCity }) {
                       key={city}
                       id={`${listId}-${i}`}
                       role="option"
-                      aria-selected={city === field.value}
-                      className={clsx('flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-sm', i === active ? 'bg-primary-light' : 'hover:bg-surface', city === field.value && 'font-semibold')}
+                      aria-selected={city === value}
+                      className={clsx('flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-sm', i === active ? 'bg-primary-light' : 'hover:bg-surface', city === value && 'font-semibold')}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => pick(city)}
                     >
-                      <span>{city}</span>
-                      {city === field.value ? <Check size={14} aria-hidden /> : query && <span className="text-xs text-ink-muted">{CITY_MAP[city].region}</span>}
+                      <span>{labelOf(city)}</span>
+                      {city === value ? <Check size={14} aria-hidden /> : query && !options && <span className="text-xs text-ink-muted">{CITY_MAP[city].region}</span>}
                     </div>
                   );
                 })}
               </div>
             ))}
-            {!flat.length && <p className="px-3 py-4 text-center text-sm text-ink-muted">No city matches "{query}"{nearCity ? ' in this region' : ''}</p>}
+            {!flat.length && <p className="px-3 py-4 text-center text-sm text-ink-muted">No {options ? 'option' : 'city'} matches "{query}"{nearCity ? ' in this region' : ''}</p>}
           </div>
         </div>,
         document.body,

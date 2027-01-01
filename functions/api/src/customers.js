@@ -51,6 +51,8 @@ function customerData(c) {
   data.fuel_pct = pctOrNull(c.fuel_pct, 'Fuel surcharge');
   data.sales_tax_pct = pctOrNull(c.sales_tax_pct, 'Sales tax');
   data.wht_pct = pctOrNull(c.wht_pct, 'Withholding tax');
+  data.gst_pct = pctOrNull(c.gst_pct, 'GST');
+  data.custom_taxes = customTaxesJson(c.custom_taxes);
   return data;
 }
 
@@ -85,7 +87,7 @@ function customRatesJson(value) {
       }
     }
   }
-  assert(Object.keys(out).length, 'Enter at least one custom price, or choose another rate card');
+  assert(Object.keys(out).length, 'Enter at least one custom price');
   const json = JSON.stringify(out);
   assert(json.length <= 16000, 'Too many custom prices: remove some destination columns or weight rows');
   return json;
@@ -145,6 +147,22 @@ function slabCardOrNull(card) {
   // Full Truck Load: one price per lane, any weight (a single row, no extra weight).
   if (card.flat === true || card.flat === 'true') { out.flat = true; out.slabs = slabs.slice(0, 1); delete out.extra; }
   return out;
+}
+
+/** The customer's own taxes as JSON: [{ name, pct }]. Empty rows are ignored; none at all is null. */
+export function customTaxesJson(list) {
+  const out = [];
+  for (const t of Array.isArray(list) ? list : []) {
+    const name = nz(t?.name);
+    const pct = pctOrNull(t?.pct, name || 'Custom tax');
+    if (!name && pct == null) continue;
+    assert(name && pct != null, 'A custom tax needs both a name and a %');
+    assert(name.length <= 30, 'Custom tax name must be at most 30 characters');
+    assert(!out.some((x) => x.name.toLowerCase() === name.toLowerCase()), `Custom tax "${name}" is added twice`);
+    out.push({ name, pct });
+  }
+  assert(out.length <= 10, 'At most 10 custom taxes');
+  return out.length ? JSON.stringify(out) : null;
 }
 
 /** Optional percentage: blank keeps the rate card default (null). */

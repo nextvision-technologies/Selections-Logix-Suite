@@ -11,7 +11,7 @@ import { useData } from '../../store/dataStore.js';
 import { confirm, toast } from '../../store/uiStore.js';
 import { useLookups } from '../../hooks/useApp.js';
 import { CITIES, CITY_NAMES } from '../../data/geo.js';
-import CityOptions from '../../components/CityOptions.jsx';
+import { CityPicker } from '../../components/CitySelect.jsx';
 import { useAuth } from '../../store/authStore.js';
 import { savePricing } from '../../lib/api.js';
 import { quote, serviceLabel, SERVICES } from '../../utils/pricing.js';
@@ -26,13 +26,15 @@ const rulesSchema = z.object({
   remoteCharge: z.coerce.number({ invalid_type_error: 'Enter a number' }).min(0, 'Cannot be negative'),
   insurancePct: pct,
   taxPct: pct,
+  codSalesPct: z.union([z.literal(''), pct]).optional(), // blank = typed on each Retail COD booking
+  codWhtPct: z.union([z.literal(''), pct]).optional(),
   markupPct: pct,
 });
 
 const REGIONS = [...new Set(CITIES.map((c) => c.region))];
 const AREA_OPTIONS = [
-  ...CITY_NAMES.map((c) => ({ value: `city:${c}`, label: `City: ${c}` })),
-  ...REGIONS.map((rg) => ({ value: `region:${rg}`, label: `Province / state: ${rg}` })),
+  ...REGIONS.map((rg) => ({ value: `region:${rg}`, label: rg, group: 'Province / state' })),
+  ...CITY_NAMES.map((c) => ({ value: `city:${c}`, label: c, group: 'City' })),
 ];
 const areaLabel = (a) => `${a.scope === 'city' ? 'City' : 'Province / state'}: ${a.value}`;
 const blankIsCard = (v) => (v === '' || v == null ? 'card rate' : v);
@@ -85,6 +87,8 @@ function RulesForm({ canEdit }) {
         <RuleField disabled={!canEdit} name="remoteCharge" label="Remote-area charge (PKR)" register={register} errors={errors} />
         <RuleField disabled={!canEdit} name="insurancePct" label="Insurance %" register={register} errors={errors} />
         <RuleField disabled={!canEdit} name="taxPct" label="Tax %" register={register} errors={errors} />
+        <RuleField disabled={!canEdit} name="codSalesPct" label="Retail: Sales tax % (COD)" register={register} errors={errors} />
+        <RuleField disabled={!canEdit} name="codWhtPct" label="Retail: Withholding tax % (COD)" register={register} errors={errors} />
         <RuleField disabled={!canEdit} name="markupPct" label="Markup %" register={register} errors={errors} />
       </div>
       {canEdit && <button type="submit" className="btn-primary mt-4" disabled={!isDirty}>Save rules</button>}
@@ -101,8 +105,8 @@ function Calculator() {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <div className="grid grid-cols-2 gap-3">
-        <div><label htmlFor="co" className="label">From</label><select id="co" className="input" value={f.originCity} onChange={set('originCity')}><CityOptions /></select></div>
-        <div><label htmlFor="cd" className="label">To</label><select id="cd" className="input" value={f.destCity} onChange={set('destCity')}><CityOptions /></select></div>
+        <div><label htmlFor="co" className="label">From</label><CityPicker id="co" value={f.originCity} onChange={(originCity) => setF((x) => ({ ...x, originCity }))} /></div>
+        <div><label htmlFor="cd" className="label">To</label><CityPicker id="cd" value={f.destCity} onChange={(destCity) => setF((x) => ({ ...x, destCity }))} /></div>
         <div><label htmlFor="cs" className="label">Service</label><select id="cs" className="input" value={f.service} onChange={set('service')}>{SERVICES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}</select></div>
         <div><label htmlFor="cw" className="label">Weight (kg)</label><input id="cw" type="number" min="0" step="0.1" className="input" value={f.weight} onChange={set('weight')} /></div>
         <div><label htmlFor="cc" className="label">COD (PKR)</label><input id="cc" type="number" min="0" className="input" value={f.cod} onChange={set('cod')} /></div>

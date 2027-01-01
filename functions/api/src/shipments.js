@@ -7,9 +7,9 @@
 import {
   ApiError, ID, LABEL, Query, Role, T, createRow, customerPerms, getRowOrNull, isActive, isSuper, listAll, nextCode, read, updateRow,
 } from './context.js';
-import { MSG, assert, checkCnic, checkPhone, isBusinessName, isIban, last10, normalizeIban, nz } from './validate.js';
-import { CITY_MAP, cnPrefix, normalizeCn } from './shared/geo.js';
-import { DEFAULT_RATE_CARD, freeOfCost, quote, shippingPlan } from './shared/pricing.js';
+import { MSG, assert, checkCnic, checkPhone, isAccount, isBusinessName, last10, normalizeAccount, nz } from './validate.js';
+import { CITY_MAP, cnOf, cnPrefix, normalizeCn } from './shared/geo.js';
+import { DEFAULT_RATE_CARD, codTaxes, extraTaxes, freeOfCost, planOverride, quote, shippingPlan } from './shared/pricing.js';
 import { NEXT_STATUS, STATUS } from './shared/status.js';
 import { toPKR } from './shared/fx.js';
 
@@ -58,7 +58,7 @@ const toDeposit = (r) => ({
 });
 const toPayout = (r) => ({
   id: r.$id, batch: r.batch, merchantId: r.merchant_id, txnIds: parseIds(r.txn_ids), shipments: r.shipments, gross: r.gross, shipping: r.shipping,
-  codFee: r.cod_fee, returns: r.returns, wht: Number(r.wht) || 0, net: r.net, status: r.status, createdAt: r.$createdAt, paidAt: r.paid_at, reference: r.reference || '',
+  codFee: r.cod_fee, returns: r.returns, salesTax: Number(r.sales_tax) || 0, wht: Number(r.wht) || 0, net: r.net, status: r.status, createdAt: r.$createdAt, paidAt: r.paid_at, reference: r.reference || '',
 });
 
 // ---------------------------------------------------------------- who may see / act
@@ -162,8 +162,7 @@ async function rateCard(db) {
   try { return { ...DEFAULT_RATE_CARD, ...JSON.parse(row.card) }; } catch { return DEFAULT_RATE_CARD; }
 }
 
-// Each city counts from 0001 every day, in its own counter row (e.g. cn-NCL-LHE-311226).
-const cnOf = (prefix, n) => `${prefix}-${String(n).padStart(4, '0')}`;
+// Each city counts from 000001 every day, in its own counter row (e.g. cn-NCL-LHE-311226).
 
 /** The CN the next booking from this city gets, to show on the form. Nothing is reserved until it is booked. */
 export async function nextCn(ctx, me, { city }) {
@@ -237,7 +236,7 @@ export async function createShipment(ctx, me, { form = {} }) {
       assert(nz(sender.phone), 'Sender phone is required for COD, to pay the money back');
       assert(nz(sender.bankName), 'Choose the bank the COD amount is sent to');
       assert(isBusinessName(sender.accountTitle), 'Enter the title of the bank account the COD amount is sent to');
-      assert(isIban(sender.iban), MSG.iban);
+      assert(isAccount(sender.iban), 'Enter the IBAN or account number the COD amount is sent to');
     }
   }
   if (terms.length) {
@@ -255,18 +254,54 @@ export async function createShipment(ctx, me, { form = {} }) {
   const foc = form.payment?.method === 'foc' && paymentType === 'prepaid';
   assert(retail || form.payment?.method !== 'foc', 'Free of cost is only for Retail bookings');
 
+  // Retail custom plan: the manager's own prices and taxes for this booking (blank = the rate card's).
+  let custom = null;
+  if (retail && !foc && form.customPlan) {
+    if (!isSuper(me) && me.role !== 'branch_manager') throw new ApiError('Only the Branch Manager or the Super Admin can set a custom plan.', 403);
+    const own = form.customPlan;
+    custom = {};
+    for (const [key, label, max, min] of [['freight', 'base freight', 1000000, 1], ['fuelPct', 'fuel surcharge %', 100, 0], ['remote', 'remote area charge', 1000000, 0], ['codFee', 'COD fee', 1000000, 0], ['taxPct', 'tax %', 100, 0]]) {
+      if (nz(own[key]) == null) continue;
+      custom[key] = Number(own[key]);
+      assert(custom[key] >= min && custom[key] <= max, `Custom plan: enter a valid ${label}`);
+    }
+    const rows = (list, key, max, message) => (Array.isArray(list) ? list : []).map((x) => {
+      const row = { name: String(x?.name ?? '').trim(), [key]: Number(x?.[key]) };
+      assert(row.name.length >= 2 && row.name.length <= 30 && row[key] > 0 && row[key] <= max, message);
+      return row;
+    });
+    custom.taxes = rows(own.taxes, 'pct', 100, 'Custom plan: an extra tax needs a name (2-30 letters) and a % up to 100');
+    custom.amounts = rows(own.amounts, 'amount', 1000000, 'Custom plan: an extra amount needs a name (2-30 letters) and an amount');
+    assert(custom.taxes.length <= 10 && custom.amounts.length <= 10, 'Custom plan: at most 10 extra taxes and 10 extra amounts');
+  }
+
   const plan = retail ? null : nz(form.plan);
+  const card = await rateCard(db);
   const priced = quote({
     originCity: sender.city, destCity: receiver.city, service, weight, length: form.length, width: form.width, height: form.height, plan, parts,
     cod, declaredValue: form.declaredValue, insurance: form.insurance, packaging: form.packaging, currency,
-  }, await rateCard(db), retail ? null : {
-    discountPct: Number(cust.discount_pct) || 0, customRates: customRatesOf(cust),
+  }, card, retail ? planOverride(custom) : {
+    account: true, discountPct: Number(cust.discount_pct) || 0, customRates: customRatesOf(cust),
     // The customer's own terms; null keeps the rate card values.
-    fuelPct: cust.fuel_pct ?? null, taxPct: cust.sales_tax_pct ?? null,
+    fuelPct: cust.fuel_pct ?? null,
+    extraTaxes: extraTaxes(cust.gst_pct, cust.custom_taxes),
   });
 
+  // A customer pays only the rate set on the account, so without one there is nothing to charge.
+  assert(!priced.noRate, `No ${shippingPlan(plan)?.label || 'delivery'} rate is set on this account for this route and weight. ${me.role === 'merchant' ? 'Please contact NCL.' : 'Add it on the customer form.'}`);
   const q = foc ? freeOfCost(priced) : priced;
-  assert(!(retail && paymentType === 'cod') || cod >= q.total, 'COD amount is less than the delivery charges, so they cannot be deducted');
+  // Retail COD: sales tax and withholding tax, a % of the COD, kept on the parcel because there is no customer account.
+  let codPct = null;
+  if (retail && paymentType === 'cod') {
+    const pctOf = (typed, fallback, name) => {
+      const value = nz(typed) ?? nz(fallback);
+      assert(value != null && Number(value) >= 0 && Number(value) <= 100, `Enter the ${name} % (0 if there is none)`);
+      return Number(value);
+    };
+    codPct = { codSalesPct: pctOf(form.codSalesPct, card.codSalesPct, 'sales tax'), codWhtPct: pctOf(form.codWhtPct, card.codWhtPct, 'withholding tax') };
+    const t = codTaxes(plan, cod, codPct.codSalesPct, codPct.codWhtPct);
+    assert(cod >= q.total + t.sales + t.wht, 'COD amount is less than the delivery charges and taxes, so they cannot be deducted');
+  }
 
   const days = { 'same-day': 1, 'next-day': 2, economy: 4, international: 7 }[service];
   const created = nowISO();
@@ -283,7 +318,7 @@ export async function createShipment(ctx, me, { form = {} }) {
     service, status: STATUS.BOOKED, currency,
     sender: { name: nz(sender.name), phone: nz(sender.phone), address: nz(sender.address), city: sender.city, altPhone: nz(sender.altPhone), cnic: nz(sender.cnic),
       // Where a walk-in sender's COD is paid; customer accounts keep theirs on the account.
-      ...(retail && paymentType === 'cod' ? { bankName: nz(sender.bankName).slice(0, 80), accountTitle: nz(sender.accountTitle), iban: normalizeIban(sender.iban) } : {}) },
+      ...(retail && paymentType === 'cod' ? { bankName: nz(sender.bankName).slice(0, 80), accountTitle: nz(sender.accountTitle), iban: normalizeAccount(sender.iban) } : {}) },
     receiver: { ...receiver, region: dest.region },
     productType: nz(form.productType) || 'parcel', plan, payTerm,
     parcel: {
@@ -297,10 +332,21 @@ export async function createShipment(ctx, me, { form = {} }) {
     cod, codStatus: cod > 0 ? 'Pending' : 'None', createdAt: created, createdBy: me.id,
     eta: new Date(Date.now() + days * 86400000).toISOString(),
     riderId: null, pickupRiderId: null, ndr: null, pod: null, manifestId: null,
-    charges: { base: q.base, weight: q.weight, fuel: q.fuel, remote: q.remote, codFee: q.codFee, insurance: q.insurance, packaging: q.packaging, tax: q.tax, total: q.total },
+    charges: { base: q.base, weight: q.weight, fuel: q.fuel, remote: q.remote, codFee: q.codFee, insurance: q.insurance, packaging: q.packaging, tax: q.tax, total: q.total,
+      // salesTaxOnCod: booked since sales tax moved from the delivery charges to the COD (older parcels already paid it).
+      ...(cust ? { taxLines: q.taxLines, salesTaxOnCod: true } : {}),
+      ...codPct,
+      // Custom plan: what was set, by whom, and the freight the rate card would have charged.
+      ...(custom ? { extra: q.extra, extraLines: q.extraLines, taxLines: q.taxLines, fuelPct: q.fuelPct, customPlan: custom, customBy: me.id, ...(q.cardFreight != null ? { cardFreight: q.cardFreight } : {}) } : {}) },
     cost: q.cost, chargeableWeight: q.chargeableWeight, zone: q.zone,
     events: [{ status: STATUS.BOOKED, at: created, location: sender.city, by, note: `Booked by ${by}` }],
-    activity: [{ at: created, by, text: `Shipment ${awb} created${payment ? ` (${payment.status})` : ''}` }],
+    activity: [{ at: created, by, text: `Shipment ${awb} created${payment ? ` (${payment.status})` : ''}` },
+      ...(custom ? [{ at: created, by, text: `Custom plan: ${[
+        custom.freight != null && `freight ${currency} ${q.base} (rate card ${currency} ${q.cardFreight})`,
+        custom.fuelPct != null && `fuel ${custom.fuelPct}%`, custom.remote != null && `remote area ${currency} ${custom.remote}`,
+        cod > 0 && custom.codFee != null && `COD fee ${currency} ${custom.codFee}`, custom.taxPct != null && `tax ${custom.taxPct}%`,
+        ...custom.taxes.map((x) => `${x.name} ${x.pct}%`), ...custom.amounts.map((x) => `${x.name} ${currency} ${x.amount}`),
+      ].filter(Boolean).join(', ')}` }] : [])],
   };
   const row = await createRow(db, T.shipments, toRow(sh), await shipmentPerms(db, sh), awb);
   // Keep both people for the next booking (found by phone as it is typed).
@@ -532,11 +578,17 @@ export async function createPayout(ctx, me, { merchantId, returns = 0 }) {
   const shipping = Math.round(sum(txns, (t) => { const x = ships[t.shipment_id]; return x ? toPKR(x.charges.total - x.charges.codFee, x.currency) : 0; }));
   const codFee = Math.round(sum(txns, (t) => { const x = ships[t.shipment_id]; return x ? toPKR(x.charges.codFee, x.currency) : 0; }));
   const ret = Math.max(Number(returns) || 0, 0);
-  // Withholding income tax set on the account is taken from the COD collected.
-  const wht = Math.round((gross * (Number(cust?.wht_pct) || 0)) / 100);
+  // Sales tax and withholding tax (set on the account, or on the booking for Retail) are taken from the COD collected on COD services (not truck or cargo loads).
+  const taxes = txns.map((t) => {
+    const x = ships[t.shipment_id];
+    if (walkIn) return codTaxes(x?.plan, toPKR(t.amount, t.currency), x?.charges?.codSalesPct, x?.charges?.codWhtPct);
+    return codTaxes(x?.plan, toPKR(t.amount, t.currency), x?.charges?.salesTaxOnCod ? cust?.sales_tax_pct : 0, cust?.wht_pct);
+  });
+  const salesTax = sum(taxes, (t) => t.sales);
+  const wht = sum(taxes, (t) => t.wht);
   const po = {
     batch: `BATCH-${nowISO().slice(2, 10).replace(/-/g, '')}`, merchant_id: payee, txn_ids: JSON.stringify(txns.map((t) => t.$id)), shipments: txns.length,
-    gross, shipping, cod_fee: codFee, returns: ret, wht, net: gross - shipping - codFee - ret - wht, status: 'Pending', paid_at: null, reference: null,
+    gross, shipping, cod_fee: codFee, returns: ret, sales_tax: salesTax, wht, net: gross - shipping - codFee - ret - salesTax - wht, status: 'Pending', paid_at: null, reference: null,
   };
   const row = await createRow(db, T.payouts, po, await moneyPerms(db, { merchantId: cust?.$id, branchId: cust ? cust.branch_id : ships[txns[0].shipment_id]?.originBranchId }), ID.unique());
   const codTransactions = [];

@@ -166,9 +166,9 @@ export function CustomerAccountView({ customerId }) {
 
           <Card title={`Pickup & return addresses (${c.pickups.length})`}>
             <div className="grid gap-3 md:grid-cols-2">
-              {c.pickups.map((p) => (
+              {c.pickups.map((p, i) => (
                 <div key={p.id} className="rounded-xl border border-line p-3 text-sm">
-                  <p className="mb-1 flex items-center gap-2 font-semibold">{p.label}{p.is_default && <span className="rounded-full bg-primary-light px-2 py-0.5 text-[10px] text-primary-dark">Default</span>}</p>
+                  <p className="mb-1 flex items-center gap-2 font-semibold">Pickup {i + 1}{p.is_default && <span className="rounded-full bg-primary-light px-2 py-0.5 text-[10px] text-primary-dark">Default</span>}</p>
                   <p>{p.address}, {p.city}</p>
                   {(p.contact_name || p.phone) && <p className="text-ink-muted">{[p.contact_name, p.phone].filter(Boolean).join(' · ')}</p>}
                   <p className="mt-2 text-xs font-medium text-ink-muted">Return address</p>

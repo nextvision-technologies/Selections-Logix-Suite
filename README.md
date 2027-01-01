@@ -39,7 +39,7 @@ Accounts, roles, branches, customer accounts, riders and staff are stored in App
 A chat button sits on every website page and inside the app. It replies in Roman Urdu or English
 (whichever the user writes), always politely, and shows parcels as cards with their status.
 
-- Anyone can track a parcel by number (e.g. "NCL-LHE-311226-0001 kahan hai?") and ask about services, cities, COD and accounts.
+- Anyone can track a parcel by number (e.g. "NCL-LHE-311226-000001 kahan hai?") and ask about services, cities, COD and accounts.
 - A signed-in user can ask about their own parcels ("mujhe aaj ki parcels ki detail chahiye", "kal ki parcels"),
   scoped like the Shipments screen (merchant: own parcels, branch staff: their branch, rider: their runs).
 - Server code: `functions/api/src/chat.js` (action `chat`). UI: `src/components/ChatBot.jsx`.

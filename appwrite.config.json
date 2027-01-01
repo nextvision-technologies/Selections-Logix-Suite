@@ -186,6 +186,8 @@
         { "key": "fuel_pct", "type": "double", "required": false, "array": false, "min": 0, "max": 100 },
         { "key": "sales_tax_pct", "type": "double", "required": false, "array": false, "min": 0, "max": 100 },
         { "key": "wht_pct", "type": "double", "required": false, "array": false, "min": 0, "max": 100 },
+        { "key": "gst_pct", "type": "double", "required": false, "array": false, "min": 0, "max": 100 },
+        { "key": "custom_taxes", "type": "varchar", "size": 1000, "required": false, "array": false },
         { "key": "profile_id", "type": "varchar", "size": 36, "required": false, "array": false },
         { "key": "created_by", "type": "varchar", "size": 36, "required": false, "array": false }
       ],
@@ -351,7 +353,7 @@
       "rowSecurity": true,
       "$permissions": [],
       "columns": [
-        { "key": "awb", "type": "varchar", "size": 20, "required": true, "array": false },
+        { "key": "awb", "type": "varchar", "size": 30, "required": true, "array": false },
         { "key": "merchant_id", "type": "varchar", "size": 36, "required": false, "array": false },
         { "key": "origin_branch_id", "type": "varchar", "size": 10, "required": false, "array": false },
         { "key": "dest_branch_id", "type": "varchar", "size": 10, "required": false, "array": false },
@@ -391,7 +393,7 @@
       "$permissions": [],
       "columns": [
         { "key": "shipment_id", "type": "varchar", "size": 36, "required": true, "array": false },
-        { "key": "awb", "type": "varchar", "size": 20, "required": false, "array": false },
+        { "key": "awb", "type": "varchar", "size": 30, "required": false, "array": false },
         { "key": "rider_id", "type": "varchar", "size": 36, "required": false, "array": false },
         { "key": "merchant_id", "type": "varchar", "size": 36, "required": false, "array": false },
         { "key": "branch_id", "type": "varchar", "size": 10, "required": false, "array": false },
@@ -449,6 +451,7 @@
         { "key": "cod_fee", "type": "double", "required": false, "array": false, "default": 0 },
         { "key": "returns", "type": "double", "required": false, "array": false, "default": 0 },
         { "key": "net", "type": "double", "required": false, "array": false, "default": 0 },
+        { "key": "sales_tax", "type": "double", "required": false, "array": false, "min": 0 },
         { "key": "wht", "type": "double", "required": false, "array": false, "min": 0 },
         { "key": "status", "type": "varchar", "size": 20, "required": true, "array": false },
         { "key": "paid_at", "type": "varchar", "size": 30, "required": false, "array": false },

@@ -1,11 +1,13 @@
 // Schema-driven form on react-hook-form + zod. Most add/edit dialogs in the app are this
 // component plus a list of field definitions, so validation behaves the same everywhere.
-import { useEffect, useMemo, useState } from 'react';
+import { forwardRef, useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import clsx from 'clsx';
+import { Eye, EyeOff } from 'lucide-react';
 import { Modal, Drawer } from '../ui/index.jsx';
+import { SearchSelect } from '../CitySelect.jsx';
 import {
   CNIC_MESSAGE, CNIC_RE, EMAIL_MESSAGE, PASSWORD_MESSAGE, PHONE_MESSAGE, cleanPhoneInput, isEmail, isPhone, isStrongPassword, phoneInputProps,
 } from '../../utils/validation.js';
@@ -48,9 +50,31 @@ export function FieldError({ message }) {
   return <p role="alert" className="mt-1.5 text-xs font-medium text-danger">{message}</p>;
 }
 
-export function FieldRow({ field, register, error }) {
+/** A password box with an eye button that shows or hides what is typed. Takes the same props as <input>. */
+export const PasswordInput = forwardRef(function PasswordInput({ className, ...props }, ref) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="relative">
+      <input ref={ref} {...props} type={shown ? 'text' : 'password'} className={clsx(className, '!pe-10')} />
+      <button type="button" onClick={() => setShown((x) => !x)} aria-label={shown ? 'Hide password' : 'Show password'} aria-pressed={shown} className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-ink-muted hover:text-ink">
+        {shown ? <EyeOff size={17} aria-hidden /> : <Eye size={17} aria-hidden />}
+      </button>
+    </div>
+  );
+});
+
+const SEARCH_FROM = 15; // longer lists (cities, customers) get a search box
+
+/** A select with many options, as a dropdown with a search box. */
+function LongSelect({ field, control, id }) {
+  const options = useMemo(() => [...(field.required ? [] : [{ value: '', label: '-' }]), ...field.options.map(opt)], [field.options, field.required]);
+  return <SearchSelect id={id} name={field.name} control={control} options={options} disabled={field.disabled} />;
+}
+
+export function FieldRow({ field, register, control, error }) {
   const id = `f-${field.name}`;
   const cls = clsx('input', error && 'input-error');
+  const searchable = field.type === 'select' && control && field.options.length > SEARCH_FROM;
   const a11y = { id, 'aria-invalid': !!error, disabled: field.disabled };
   if (field.type === 'checkbox') {
     return (
@@ -63,7 +87,8 @@ export function FieldRow({ field, register, error }) {
   return (
     <div>
       <label htmlFor={id} className="label">{field.label}{field.required && <span className="text-danger"> *</span>}</label>
-      {field.type === 'select' && (
+      {searchable && <LongSelect field={field} control={control} id={id} />}
+      {field.type === 'select' && !searchable && (
         <select className={cls} {...a11y} {...register(field.name)}>
           {!field.required && <option value="">-</option>}
           {field.required && <option value="">Select...</option>}
@@ -76,13 +101,15 @@ export function FieldRow({ field, register, error }) {
         // Phone and CNIC are cleaned while typing so impossible values cannot be entered.
         const clean = field.phone ? cleanPhoneInput : field.cnic ? formatCnic : null;
         const extra = field.phone ? phoneInputProps : field.cnic ? { inputMode: 'numeric', maxLength: 15, placeholder: '35202-1234567-1' } : { maxLength: field.maxLength };
+        const Input = field.type === 'password' ? PasswordInput : 'input';
         return (
-          <input
+          <Input
             type={field.type === 'number' ? 'number' : field.type || 'text'}
             step={field.type === 'number' ? field.step || 'any' : undefined}
             className={cls}
             {...extra}
             placeholder={field.placeholder || extra.placeholder}
+            autoComplete={field.type === 'password' ? 'new-password' : undefined}
             {...a11y}
             {...reg}
             onChange={clean ? (e) => { e.target.value = clean(e.target.value); return reg.onChange(e); } : reg.onChange}
@@ -100,7 +127,7 @@ const blankFor = (f) => (f.type === 'checkbox' ? false : '');
 export function EntityForm({ fields, defaultValues, onSubmit, formId, schema, columns = 2, onBusy }) {
   const resolver = useMemo(() => zodResolver(schema || buildSchema(fields)), [fields, schema]);
   const initial = () => Object.fromEntries(fields.map((f) => [f.name, defaultValues?.[f.name] ?? f.default ?? blankFor(f)]));
-  const { register, handleSubmit, reset, formState: { errors } } = useForm({ resolver, defaultValues: initial(), mode: 'onTouched' });
+  const { register, handleSubmit, reset, control, formState: { errors } } = useForm({ resolver, defaultValues: initial(), mode: 'onTouched' });
   // Re-seed when the dialog opens for a different record.
   const seedKey = JSON.stringify(defaultValues ?? null); // by value: callers pass inline objects
   useEffect(() => { reset(initial()); /* eslint-disable-next-line */ }, [seedKey]);
@@ -115,7 +142,7 @@ export function EntityForm({ fields, defaultValues, onSubmit, formId, schema, co
       className={clsx('grid gap-3', columns === 2 && 'sm:grid-cols-2')}>
       {fields.map((f) => (
         <div key={f.name} className={clsx(f.full && 'sm:col-span-2')}>
-          <FieldRow field={f} register={register} error={errors[f.name]} />
+          <FieldRow field={f} register={register} control={control} error={errors[f.name]} />
         </div>
       ))}
     </form>

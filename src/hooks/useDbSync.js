@@ -8,7 +8,7 @@ import {
 import { useAuth } from '../store/authStore.js';
 import { useData } from '../store/dataStore.js';
 import { CITY_MAP } from '../data/geo.js';
-import { DEFAULT_RATE_CARD, normalizePlans, paymentTermsFor } from '../utils/pricing.js';
+import { DEFAULT_RATE_CARD, extraTaxes, normalizePlans, paymentTermsFor } from '../utils/pricing.js';
 
 const mapBranch = (b) => ({
   id: b.id, code: b.code, name: b.name, type: b.type, city: b.city, address: b.address || '', phone: b.phone || '', hours: b.hours || '',
@@ -38,6 +38,7 @@ const mapCustomer = (c) => ({
   // Account terms; null keeps the rate card values.
   fuelPct: c.fuel_pct ?? null,
   salesTaxPct: c.sales_tax_pct ?? null,
+  extraTaxes: extraTaxes(c.gst_pct, c.custom_taxes),
   whtPct: c.wht_pct ?? null,
   // Custom plan: own first-0.5 kg price per destination region (used by the booking form's live price).
   customRates: c.rate_card === 'Custom' && c.custom_rates ? (() => { try { return JSON.parse(c.custom_rates); } catch { return null; } })() : null,

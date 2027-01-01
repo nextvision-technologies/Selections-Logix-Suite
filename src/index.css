@@ -62,6 +62,43 @@
   .eyebrow { @apply text-[11px] font-semibold uppercase tracking-[.08em] text-ink-muted; }
 }
 
+/* Create Shipment on one page: compact fields from tablet up; phones keep full-size, easy-to-tap fields. */
+@layer components {
+  /* Four aligned columns on laptop and desktop, two on tablet, one on a phone. */
+  .booking-grid { @apply grid gap-2 md:grid-cols-2 xl:grid-cols-4; }
+  .booking-col { @apply flex min-w-0 flex-col gap-2; }
+  /* The last card fills the column, so every column ends on the same line. */
+  .booking-col > section:last-child { @apply flex-1; }
+  .booking-page .label { @apply whitespace-nowrap; }
+  .booking-page .input { @apply text-ellipsis; }
+  .booking-page .field-hint { display: none; }
+  /* Retail COD: amount, sales tax and withholding tax on one line, each as wide as its title needs. */
+  .cod-row { @apply grid-cols-2; }
+  .cod-row > :first-child { @apply col-span-2; }
+  @media (min-width: 640px) {
+    .cod-row { grid-template-columns: auto auto auto; }
+    .cod-row > :first-child { grid-column: auto; }
+    .cod-row .input { width: 0; min-width: 100%; } /* only the titles set the widths */
+  }
+  .booking-page .space-y-5 > * + *, .booking-page .space-y-4 > * + * { margin-top: 0.75rem !important; }
+  .booking-page .gap-y-5, .booking-page .gap-y-3 { row-gap: 0.75rem; }
+  /* 16px text stops iPhones zooming in when a field is tapped. */
+  @media (max-width: 767px) { .booking-page .input { font-size: 16px; } }
+  @media (min-width: 768px) {
+    .booking-page { font-size: 12.5px; }
+    .booking-page .input { @apply h-8 rounded-lg px-2.5 py-0.5; font-size: 12.5px; }
+    .booking-page textarea.input { height: auto; @apply py-1.5; }
+    .booking-page select.input { padding-right: 1.75rem; background-position: right 0.5rem center; background-size: 14px; }
+    .booking-page .label { @apply mb-0.5; font-size: 11px; line-height: 16px; }
+    .booking-page .text-sm { font-size: 12.5px; line-height: 18px; }
+    .booking-page .btn-sm { @apply py-1 text-xs; }
+    .booking-page .choice-card { @apply gap-0 px-2 py-1.5 text-xs; }
+    .booking-page .space-y-5 > * + *, .booking-page .space-y-4 > * + * { margin-top: 0.5rem !important; }
+    .booking-page .gap-y-5, .booking-page .gap-y-3 { row-gap: 0.5rem; }
+    .booking-page .gap-x-4 { column-gap: 0.5rem; }
+  }
+}
+
 @layer utilities {
   .scroll-thin { scrollbar-width: thin; scrollbar-color: #CBD5E1 transparent; }
   .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }

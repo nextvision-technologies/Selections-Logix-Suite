@@ -18,8 +18,8 @@ const MODEL = 'claude-opus-5-5';
 const MAX_TURNS = 12; // messages of history kept per request
 const MAX_CHARS = 1000; // per message
 const PK_OFFSET_MIN = 5 * 60; // Pakistan time (UTC+5), used for "today"
-// New CNs (NCL-LHE-311226-0001, dashes optional) and the older SLX100001 numbers.
-const AWB_RE = /\b(?:SLX\s?-?\d{4,}|NCL[\s-]?[A-Z0-9]{2,3}[\s-]?\d{6}[\s-]?\d{4,5})\b/i;
+// New CNs (NCL-LHE-311226-000001, dashes optional) and the older SLX100001 numbers.
+const AWB_RE = /\b(?:SLX\s?-?\d{4,}|NCL[\s-]?[A-Z0-9]{2,3}[\s-]?\d{6}[\s-]?\d{4,6})\b/i;
 
 // ---------------------------------------------------------------- what the bot knows
 const contactLines = [
@@ -43,7 +43,7 @@ const SYSTEM = `You are "NCL Assistant", the friendly customer-help chatbot of $
 - Services: ${SERVICES.map((s) => `${s.label} (about ${s.days} day${s.days > 1 ? 's' : ''})`).join(', ')}.
 - Shipping plans: ${SHIPPING_PLANS.map((p) => `${p.label}: ${p.hint}`).join(' ')}
 - Parcel journey (statuses): ${[STATUS.BOOKED, STATUS.PICKED, STATUS.ORIGIN, STATUS.TRANSIT, STATUS.DEST, STATUS.OFD, STATUS.DELIVERED].join(' -> ')}. Other statuses: ${STATUS.FAILED} (the rider could not deliver; it will be tried again), ${STATUS.REATTEMPT}, ${STATUS.RTO} and ${STATUS.RETURNED} (going back to the sender), ${STATUS.CANCELLED}.
-- Tracking (CN) numbers look like NCL-LHE-311226-0001 (older parcels: SLX100001) and are printed on the label.
+- Tracking (CN) numbers look like NCL-LHE-311226-000001 (older parcels: SLX100001) and are printed on the label.
 - Cash on delivery (COD): the rider collects cash from the receiver; NCL pays it to the merchant in payouts after deducting charges and applicable taxes.
 - Business accounts (merchants) are opened by the NCL team; a new seller should contact NCL to open one.
 ${contactLines.length ? `- Contact: ${contactLines.join('; ')}.` : '- Contact: point people to the Contact page (/contact); no phone or email is published yet.'}
@@ -59,10 +59,10 @@ ${contactLines.length ? `- Contact: ${contactLines.join('; ')}.` : '- Contact: p
 const TOOLS_BASE = [
   {
     name: 'track_parcel',
-    description: 'Look up one parcel by its tracking number (AWB, e.g. NCL-LHE-311226-0001). Returns its status, cities, service, expected delivery and history. Anyone may use it.',
+    description: 'Look up one parcel by its tracking number (AWB, e.g. NCL-LHE-311226-000001). Returns its status, cities, service, expected delivery and history. Anyone may use it.',
     input_schema: {
       type: 'object',
-      properties: { awb: { type: 'string', description: 'The tracking number, e.g. NCL-LHE-311226-0001' } },
+      properties: { awb: { type: 'string', description: 'The tracking number, e.g. NCL-LHE-311226-000001' } },
       required: ['awb'],
       additionalProperties: false,
     },
@@ -258,7 +258,7 @@ async function ruleReply(ctx, me, raw) {
   }
 
   if (has(text, ['my parcel', 'my shipment', 'meri parcel', 'meri parcels', 'mere parcel', 'aaj', 'ajj', 'today', 'kal ', 'yesterday'])) {
-    if (!me) return say('Apni parcels dekhne ke liye pehle /admin/login par sign in kar lein, ya parcel ka tracking number (jaise NCL-LHE-311226-0001) yahan likh dein. Main foran status bata doon ga!', 'To see your parcels, please sign in at /admin/login, or type a tracking number (like NCL-LHE-311226-0001) here and I\'ll check it right away!');
+    if (!me) return say('Apni parcels dekhne ke liye pehle /admin/login par sign in kar lein, ya parcel ka tracking number (jaise NCL-LHE-311226-000001) yahan likh dein. Main foran status bata doon ga!', 'To see your parcels, please sign in at /admin/login, or type a tracking number (like NCL-LHE-311226-000001) here and I\'ll check it right away!');
     const yesterday = has(text, ['kal ', 'yesterday']) && !has(text, ['aaj', 'ajj', 'today']);
     const d = pkDate(new Date(Date.now() - (yesterday ? 86400000 : 0)));
     const out = await myParcelsTool(ctx, me, { from: d, to: d });
@@ -271,7 +271,7 @@ async function ruleReply(ctx, me, raw) {
     };
   }
 
-  if (has(text, ['track', 'kahan', 'kidhar', 'status'])) return say('Zaroor! Apni parcel ka tracking number (jaise NCL-LHE-311226-0001) likh dein, main abhi status bata deta hoon.', 'Sure! Type your tracking number (like NCL-LHE-311226-0001) and I\'ll check the status right away.');
+  if (has(text, ['track', 'kahan', 'kidhar', 'status'])) return say('Zaroor! Apni parcel ka tracking number (jaise NCL-LHE-311226-000001) likh dein, main abhi status bata deta hoon.', 'Sure! Type your tracking number (like NCL-LHE-311226-000001) and I\'ll check the status right away.');
   if (has(text, ['price', 'rate', 'charges', 'kitna', 'kitne', 'cost', 'qeemat', 'qimat'])) return say('Rate parcel ke wazan, cities, service aur aap ke plan par depend karta hai. Booking ke waqt exact price saamne aa jati hai, ya hamari team aap ko rates bhej degi. Contact page se raabta kar lein!', 'Rates depend on weight, cities, service and your plan. The booking screen shows the exact price, or our team can share rates with you. Just reach out on the Contact page!');
   const town = Object.keys(CITY_MAP).find((c) => c.length > 3 && text.includes(` ${c.toLowerCase()} `));
   if (town && has(text, ['deliver', 'service', 'jata', 'jati', 'jaati', 'hoti', 'available', 'bhej', 'city', 'shehar'])) {

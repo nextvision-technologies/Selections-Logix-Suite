@@ -24,6 +24,11 @@ export function isIban(v) {
   return !want || iban.length === want;
 }
 
+/** Where a walk-in sender's COD is paid: an IBAN, a plain account number or a wallet number.
+ *  Basic check only: 8-34 letters and digits, at least 6 of them digits. Spaces and dashes are ignored. */
+export const normalizeAccount = (v = '') => String(v).replace(/[\s-]+/g, '').toUpperCase();
+export const isAccount = (v) => /^(?=(?:.*\d){6})[A-Z0-9]{8,34}$/.test(normalizeAccount(v));
+
 /** Trimmed string, or null when empty / missing. */
 export const nz = (v) => {
   if (v === undefined || v === null) return null;

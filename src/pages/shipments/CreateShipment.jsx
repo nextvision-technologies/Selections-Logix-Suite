@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { RETAIL_BOOK, apiNextCn, findReceiver, findReceiverByCnic, listBanks, listReceivers, senderBook } from '../../lib/api.js';
 import CitySelect from '../../components/CitySelect.jsx';
+import CustomPlanModal from '../../components/CustomPlanModal.jsx';
+import PriceBreakdown from '../../components/PriceBreakdown.jsx';
 import ServerErrorBox from '../../components/ServerErrorBox.jsx';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -18,12 +20,12 @@ import { useAuth } from '../../store/authStore.js';
 import { useData } from '../../store/dataStore.js';
 import { useActiveBranch } from '../../hooks/useApp.js';
 import { toast } from '../../store/uiStore.js';
-import { CITY_MAP, ZONES, cnPrefix } from '../../data/geo.js';
+import { CITY_MAP, ZONES, cnOf, cnPrefix } from '../../data/geo.js';
 import {
-  ONLINE_CHANNELS, PACKAGING, PAYMENT_METHODS, PRODUCT_TYPES, SERVICES, UNITS, freeOfCost,
-  SHIPPING_PLANS, paymentMethodLabel, paymentTerm, paymentTermLabel, shippingPlan, paymentTypeLabel, productTypeLabel, quote, serviceLabel, volumetricWeight,
+  ONLINE_CHANNELS, PACKAGING, PAYMENT_METHODS, PRODUCT_TYPES, SERVICES, freeOfCost,
+  SHIPPING_PLANS, codTaxes, planOverride, taxLinesShown, paymentMethodLabel, paymentTerm, paymentTermLabel, shippingPlan, paymentTypeLabel, productTypeLabel, quote, serviceLabel, volumetricWeight,
 } from '../../utils/pricing.js';
-import { IBAN_MESSAGE, cleanPhoneInput, isBusinessName, isIban, isPhone, normalizeIban, phoneInputProps, zCnicOptional, zPhone, zPhoneOptional } from '../../utils/validation.js';
+import { ACCOUNT_MESSAGE, cleanPhoneInput, isAccount, isBusinessName, isPhone, normalizeAccount, phoneInputProps, zCnicOptional, zPhone, zPhoneOptional } from '../../utils/validation.js';
 import { CNIC_PATTERN, fmtCurrency, formatCnic, maskNationalId, phoneKey, sum, toPKR } from '../../utils/format.js';
 import { LabelPrintModal } from './ShipmentList.jsx';
 
@@ -42,9 +44,10 @@ const schema = z.object({
     altPhone: zPhoneOptional(),
     cnic: zCnicOptional(), // required for Retail (see crossRules)
     // Retail COD only: the account the COD amount is sent to (required there, see crossRules).
-    bankName: z.string(),
+    bankName: z.string().trim().max(80, 'Too long'),
+    bankOther: z.any(), // "Other bank" chosen: bankName is typed
     accountTitle: z.string().trim().refine((x) => !x || isBusinessName(x), 'Use letters and numbers only (2-100 characters)'),
-    iban: z.string().trim().refine((x) => !x || isIban(x), IBAN_MESSAGE),
+    iban: z.string().trim().refine((x) => !x || isAccount(x), ACCOUNT_MESSAGE),
     address: z.string().trim().min(5, 'Address is required'),
     city: z.string().min(1, 'City is required'),
   }),
@@ -61,8 +64,6 @@ const schema = z.object({
   productType: z.string().min(1, 'Choose a product type'),
   items: z.array(z.object({
     name: z.string().trim().min(1, 'Product name is required'),
-    qty: num().int('Whole number').min(1, 'At least 1'),
-    unit: z.string().min(1, 'Choose a unit'),
     value: num().min(0, 'Cannot be negative'),
     hsCode: z.string().trim(),
   })).min(1, 'Add at least one product'),
@@ -80,6 +81,8 @@ const schema = z.object({
   cod: num('Enter an amount').min(0, 'Cannot be negative'),
   insurance: z.boolean(),
   notes: z.string().max(300, 'Keep instructions under 300 characters'),
+  codSalesPct: z.any(), codWhtPct: z.any(), // Retail COD, checked in crossRules
+  customPlan: z.any(), // Retail, managers only: their own prices and taxes (checked in the popup and on the server)
   payment: z.object({ method: z.string(), channel: z.string(), reference: z.string().trim(), received: z.string() }),
 });
 
@@ -88,7 +91,7 @@ const STEPS = [
   { title: 'Receiver', desc: 'Phone first: saved receivers fill in.', fields: ['receiver.phone', 'receiver.altPhone', 'receiver.name', 'receiver.cnic', 'receiver.address', 'receiver.landmark', 'receiver.city', 'receiver.zone'] },
   { title: 'Products', desc: 'What is inside and its value.', fields: ['productType', 'items'] },
   { title: 'Package', desc: 'Pieces, weight and size.', fields: ['pieces', 'parts', 'weight', 'length', 'width', 'height', 'packaging'] },
-  { title: 'Service', desc: 'Speed and who pays.', fields: ['service', 'paymentType', 'cod', 'insurance', 'notes'] },
+  { title: 'Service', desc: 'Speed and who pays.', fields: ['service', 'paymentType', 'cod', 'codSalesPct', 'codWhtPct', 'insurance', 'notes'] },
   { title: 'Payment', desc: 'How the charges are paid.', fields: ['payment.channel', 'payment.reference', 'payment.received'] },
   { title: 'Review', desc: 'Check, then confirm.', fields: [] },
 ];
@@ -108,19 +111,22 @@ const activeParts = (v) => {
   if (!(n > 1 && n <= MAX_PIECES) || !Number.isInteger(n) || shippingPlan(v.plan)?.heavy) return null;
   return Array.from({ length: n }, (_, i) => v.parts?.[v.sameParts ? 0 : i] || blankPart());
 };
-const BANK_KEYS = ['bankName', 'accountTitle', 'iban'];
-const blankItem = () => ({ name: '', qty: 1, unit: 'Pcs', value: 0, hsCode: '' });
+const BANK_KEYS = ['bankName', 'bankOther', 'accountTitle', 'iban'];
+const OTHER_BANK = '__other__';
+const hasPct = (x) => x !== '' && x != null;
+const blankItem = () => ({ name: '', value: 0, hsCode: '' });
 const blank = (merchantId = '', bookingType = 'retail') => ({
   bookingType,
   merchantId,
   plan: '',
   payTerm: '',
-  sender: { name: '', phone: '', altPhone: '', cnic: '', address: '', city: '', bankName: '', accountTitle: '', iban: '' },
+  sender: { name: '', phone: '', altPhone: '', cnic: '', address: '', city: '', bankName: '', bankOther: '', accountTitle: '', iban: '' },
   receiver: { phone: '', altPhone: '', name: '', cnic: '', address: '', landmark: '', city: '', zone: '' },
   productType: 'parcel',
   items: [blankItem()],
   pieces: 1, weight: 0.5, length: '', width: '', height: '', parts: [], sameParts: false, declaredValue: 0, packaging: 'none',
   service: 'economy', paymentType: 'prepaid', cod: 0, insurance: false, notes: '',
+  codSalesPct: '', codWhtPct: '', customPlan: null,
   payment: { method: '', channel: '', reference: '', received: '' },
 });
 
@@ -156,15 +162,16 @@ const initials = (name = '') => name.split(' ').filter(Boolean).map((p) => p[0])
 const sameName = (a = '', b = '') => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase();
 
 /** Rules that span steps. Each issue says which step to send the user back to. */
-function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, renameOk }) {
+function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, renameOk, noRateText, retailCodTax }) {
   const out = [];
   const add = (step, path, message) => out.push({ step, path, message });
   if (v.bookingType !== 'retail' && !v.merchantId) add(0, 'merchantId', 'Choose the corporate customer account');
+  if (noRateText) add(0, 'plan', noRateText);
   if (v.bookingType === 'retail' && !v.sender.cnic) add(0, 'sender.cnic', 'CNIC is required');
   if (v.bookingType === 'retail' && v.paymentType === 'cod') {
-    if (!v.sender.bankName) add(0, 'sender.bankName', 'Choose the bank');
+    if (!v.sender.bankName) add(0, 'sender.bankName', v.sender.bankOther ? 'Enter the bank name' : 'Choose the bank');
     if (!v.sender.accountTitle.trim()) add(0, 'sender.accountTitle', 'Account title is required');
-    if (!v.sender.iban) add(0, 'sender.iban', 'IBAN is required');
+    if (!v.sender.iban) add(0, 'sender.iban', 'IBAN or account number is required');
   }
   if (v.receiver.cnic && !CNIC_PATTERN.test(v.receiver.cnic)) add(1, 'receiver.cnic', 'Enter a Pakistani CNIC as 35202-1234567-1 (13 digits)');
   if (v.receiver.zone && !(ZONES[v.receiver.city] || []).some((z) => z.value === v.receiver.zone)) add(1, 'receiver.zone', 'Choose a zone in this city');
@@ -187,6 +194,11 @@ function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, rena
   if (type.mustInsure && !v.insurance) add(4, 'insurance', 'Valuables must be insured');
   else if (v.insurance && !(Number(v.declaredValue) > 0)) add(4, 'insurance', 'Insurance needs a declared value. Add product prices first.');
   if (v.paymentType === 'cod' && !(Number(v.cod) > 0)) add(4, 'cod', 'Enter the amount the rider should collect');
+  if (v.bookingType === 'retail' && v.paymentType === 'cod') {
+    [['codSalesPct', 'sales tax'], ['codWhtPct', 'withholding tax']].forEach(([k, name]) => {
+      if (v[k] === '' || v[k] == null || !(Number(v[k]) >= 0 && Number(v[k]) <= 100)) add(4, k, `Enter ${name} %, or 0`);
+    });
+  }
   // Parcels stay within courier limits; heavier loads need the Full Truck Load or Cargo plan.
   const parts = activeParts(v);
   (v.sameParts ? parts?.slice(0, 1) : parts)?.forEach((p, i) => {
@@ -210,7 +222,7 @@ function crossRules(v, { crossBorder, due, duePKR, credit, currency, saved, rena
     if (method === 'online' && !channel) add(5, 'payment.channel', 'Choose the payment channel');
     if (method === 'online' && reference.length < 4) add(5, 'payment.reference', 'Enter the transaction ID');
     if (method === 'credit' && credit.available < duePKR) add(0, 'payment.method', 'Not enough credit available on this account');
-    if (method === 'cod-deduct' && Number(v.cod) > 0 && Number(v.cod) < due) add(4, 'cod', 'COD amount is less than the charges, so they cannot be deducted');
+    if (method === 'cod-deduct' && Number(v.cod) > 0 && Number(v.cod) < due + retailCodTax) add(4, 'cod', 'COD amount is less than the charges, so they cannot be deducted');
   }
   return out;
 }
@@ -274,15 +286,10 @@ function SenderForm({ register, control, errors, phoneHint, suggestions, digits,
     <div className="space-y-4">
       <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
         <Field label="Phone" name="sender.phone" register={register} errors={errors} required {...phoneInputProps} autoComplete="off" format={cleanPhoneInput} hint={phoneHint} />
-        {showAlt && <Field label="Second phone" name="sender.altPhone" register={register} errors={errors} {...phoneInputProps} autoComplete="off" placeholder="Sender's other number, e.g. 0321 7654321" format={cleanPhoneInput} />}
-        <label className="flex items-center gap-2 text-sm sm:col-span-2">
-          <input type="checkbox" className="h-4 w-4 accent-primary-hover" checked={showAlt} onChange={(e) => onToggleAlt(e.target.checked)} />
-          Sender has a second phone number
-        </label>
+        <Field label="Name" name="sender.name" register={register} errors={errors} required placeholder="Sender or business name, e.g. Zaryab Fashion" maxLength={80} />
       </div>
       <ContactSuggestions rows={suggestions} digits={digits} typed={typed} label="sender" onPick={onPick} />
       <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
-        <Field label="Name" name="sender.name" register={register} errors={errors} required placeholder="Sender or business name, e.g. Zaryab Fashion" maxLength={80} />
         <Field
           label="CNIC"
           name="sender.cnic"
@@ -294,30 +301,45 @@ function SenderForm({ register, control, errors, phoneHint, suggestions, digits,
           placeholder="35202-1234567-1"
           hint="Pakistani CNIC, 13 digits. Dashes are added as you type"
         />
-        <Field label="City" name="sender.city" register={register} errors={errors} required className="sm:col-span-2">
+        <Field label="City" name="sender.city" register={register} errors={errors} required>
           <CitySelect name="sender.city" control={control} nearCity={branchCity} />
         </Field>
         <Field label="Address" name="sender.address" register={register} errors={errors} required placeholder="Pickup address: shop / warehouse, street, area" maxLength={250} className="sm:col-span-2" />
+        <label className="flex items-center gap-2 text-sm sm:col-span-2">
+          <input type="checkbox" className="h-4 w-4 shrink-0 accent-primary-hover" checked={showAlt} onChange={(e) => onToggleAlt(e.target.checked)} />
+          Sender has a second phone number
+        </label>
+        {showAlt && <Field label="Second phone" name="sender.altPhone" register={register} errors={errors} {...phoneInputProps} autoComplete="off" placeholder="Sender's other number, e.g. 0321 7654321" format={cleanPhoneInput} className="sm:col-span-2" />}
       </div>
     </div>
   );
 }
 
 /** Retail COD: the walk-in sender's account the COD amount is sent to. */
-function SenderBankForm({ register, errors, banks, bankName }) {
+function SenderBankForm({ register, errors, banks, bankName, other, iban, onBank }) {
+  const err = errors.sender?.bankName;
+  // Not an error: an account number may also start with PK. It helps to catch a missed digit.
+  const shortIban = /^PK\d\d[A-Z]/.test(iban) && iban.length !== 24;
   return (
     <fieldset>
       <legend className="label">Bank details for the COD amount</legend>
       <div className="grid gap-x-4 gap-y-3 rounded-lg bg-surface p-2 sm:grid-cols-2">
-        <Field label="Bank name" name="sender.bankName" register={register} errors={errors} required>
+        <div className="min-w-0">
+          <label htmlFor="bankPick" className="label">Bank name<span className="text-danger"> *</span></label>
           {/* Controlled so a filled-in bank still shows once the list has loaded. */}
-          <select id="sender.bankName" className={clsx('input', errors.sender?.bankName && 'input-error')} {...register('sender.bankName')} value={bankName}>
+          <select id="bankPick" className={clsx('input', err && !other && 'input-error')} value={other ? OTHER_BANK : bankName} onChange={(e) => onBank(e.target.value)}>
             <option value="">Select bank...</option>
-            {[...new Set([...(bankName ? [bankName] : []), ...banks])].map((b) => <option key={b} value={b}>{b}</option>)}
+            {[...new Set([...(bankName && !other ? [bankName] : []), ...banks])].map((b) => <option key={b} value={b}>{b}</option>)}
+            <option value={OTHER_BANK}>Other bank</option>
           </select>
-        </Field>
+          {!other && <FieldError message={err?.message} />}
+        </div>
         <Field label="Account title" name="sender.accountTitle" register={register} errors={errors} required placeholder="Name on the bank account" maxLength={100} autoComplete="off" />
-        <Field label="IBAN" name="sender.iban" register={register} errors={errors} required placeholder="PK36SCBL0000001123456702" maxLength={42} autoComplete="off" format={normalizeIban} className="sm:col-span-2" />
+        {other && <Field label="Other bank name" name="sender.bankName" register={register} errors={errors} required placeholder="Type the bank name" maxLength={80} autoComplete="off" className="sm:col-span-2" />}
+        <div className="min-w-0 sm:col-span-2">
+          <Field label="IBAN / Account number" name="sender.iban" register={register} errors={errors} required placeholder="PK36SCBL0000001123456702" maxLength={42} autoComplete="off" format={normalizeAccount} />
+          {shortIban && !errors.sender?.iban && <p className="mt-1 text-xs text-danger">A Pakistani IBAN has 24 characters, this one has {iban.length}. Check it again.</p>}
+        </div>
       </div>
     </fieldset>
   );
@@ -343,14 +365,23 @@ function ChoiceCard({ name, value, register, checked, disabled, title, hint, ext
   );
 }
 
+/** The same price card as the customer form. */
+const PriceCard = ({ q, ...rest }) => (q
+  ? <PriceBreakdown q={q} compact {...rest} />
+  : <p className="rounded-lg bg-surface p-3 text-sm text-ink-muted">Choose both cities to see the price.</p>);
+
+/** One column of the one-page layout (its cards are stacked). Step by step: just the content. */
+const Column = ({ onePage, children }) => (onePage ? <div className="booking-col">{children}</div> : children);
+
 /** One-page booking: each step becomes a titled card. Step by step: just the step's content. */
-function Section({ n, onePage, children }) {
+function Section({ n, onePage, action, children }) {
   if (!onePage) return children;
   return (
-    <section id={`booking-sec-${n}`} className="min-w-0 scroll-mt-20 rounded-xl border border-line bg-white p-2.5" title={STEPS[n].desc}>
+    <section id={`booking-sec-${n}`} className="min-w-0 scroll-mt-20 rounded-xl border border-line bg-white p-3 md:p-2.5" title={STEPS[n].desc}>
       <header className="mb-1.5 flex items-center gap-1.5">
         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-ink">{n + 1}</span>
         <span className="text-[13px] font-semibold text-ink">{STEPS[n].title}</span>
+        {action}
       </header>
       {children}
     </section>
@@ -373,8 +404,8 @@ function ReviewBlock({ title, step, onEdit, children }) {
 function OptionPicker({ legend, all, allowed, value, onPick }) {
   return (
     <fieldset>
-      <legend className="label">{legend} <span className="font-normal text-ink-muted">(set on the customer account)</span></legend>
-      <div className="grid gap-2 sm:grid-cols-2">
+      <legend className="label">{legend}</legend>
+      <div className="flex gap-2">
         {all.map((o) => {
           const enabled = allowed.includes(o.value);
           const on = enabled && value === o.value;
@@ -387,17 +418,13 @@ function OptionPicker({ legend, all, allowed, value, onPick }) {
               aria-pressed={on}
               title={enabled ? undefined : 'Not enabled on this customer account'}
               className={clsx(
-                'rounded-lg border p-3 text-start text-sm',
+                'flex-auto whitespace-nowrap rounded-lg border px-2 py-2 text-center text-sm font-semibold',
                 on && 'border-primary-hover bg-primary-light',
                 enabled && !on && 'border-line hover:bg-surface',
                 !enabled && 'cursor-not-allowed border-dashed border-line bg-surface opacity-60',
               )}
             >
-              <span className="flex items-center justify-between gap-2 font-semibold">
-                {o.label}
-                {!enabled && <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-medium text-ink-muted">Not on account</span>}
-              </span>
-              <span className="text-xs text-ink-muted">{o.hint}</span>
+              {o.label}
             </button>
           );
         })}
@@ -426,7 +453,7 @@ function PriceLine({ label, value, currency, bold }) {
 }
 
 // What staff pick at booking. `term` is the matching payment type on a customer account. Cash pays the
-// charges now (Debit), as hand cash or as an online transfer (payment method "online" with its channel).
+// charges now (Cash), as hand cash or as an online transfer (payment method "online" with its channel).
 const PAY_CHOICES = [
   { value: 'cash', label: 'Cash', term: 'debit', icon: Banknote },
   { value: 'cod', label: 'COD', term: 'cod', icon: Wallet },
@@ -445,10 +472,10 @@ function PaymentTypePicker({ choices, value, transfer, disabled, handCash, onPic
   return (
     <fieldset>
       <legend className="label">Payment type<span className="text-danger"> *</span></legend>
-      <div className={clsx('grid gap-2', choices.length > 3 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3')}>
+      <div className={clsx('grid gap-2', choices.length > 3 ? 'grid-cols-2 gap-1.5 sm:grid-cols-4' : 'grid-cols-3')}>
         {choices.map(({ value: c, label, icon: Icon }) => (
           <button key={c} type="button" data-pay={c} aria-pressed={value === c} disabled={!!disabled[c]} title={disabled[c] || undefined} className={cls(value === c, disabled[c])} onClick={() => onPick(c === 'cash' && !handCash ? 'transfer' : c)}>
-            <Icon size={15} className="shrink-0" aria-hidden /> <span className="whitespace-nowrap">{label}</span>
+            <Icon size={15} className="shrink-0 xl:hidden 2xl:block" aria-hidden /> <span className="whitespace-nowrap">{label}</span>
           </button>
         ))}
       </div>
@@ -568,6 +595,7 @@ export function CreateShipment() {
     setValue('merchantId', '');
     setValue('plan', '');
     setValue('payTerm', '');
+    setValue('customPlan', null);
     ['name', 'phone', 'altPhone', 'cnic', 'address', 'city', ...BANK_KEYS].forEach((k) => setValue(`sender.${k}`, ''));
     setSenderHasAlt(false);
     setValue('paymentType', 'prepaid');
@@ -632,9 +660,9 @@ export function CreateShipment() {
   }, [lightParcel]);
 
   // Declared value always equals the product lines, so it cannot drift from what was entered.
-  const itemsKey = JSON.stringify((v.items || []).map((i) => [i.qty, i.value]));
+  const itemsKey = JSON.stringify((v.items || []).map((i) => i.value));
   useEffect(() => {
-    setValue('declaredValue', sum(v.items || [], (i) => (Number(i.qty) || 0) * (Number(i.value) || 0)));
+    setValue('declaredValue', sum(v.items || [], (i) => Number(i.value) || 0));
     // eslint-disable-next-line
   }, [itemsKey]);
 
@@ -681,28 +709,66 @@ export function CreateShipment() {
 
   const override = {
     ...(merchantOverrides.find((o) => o.merchantId === merchantId) || { discountPct: merchant?.discountPct }),
-    customRates: merchant?.customRates || null, fuelPct: merchant?.fuelPct ?? null, taxPct: merchant?.salesTaxPct ?? null,
+    account: !retail, customRates: merchant?.customRates || null, fuelPct: merchant?.fuelPct ?? null, extraTaxes: merchant?.extraTaxes || [],
   };
   const foc = retail && v.paymentType === 'prepaid' && v.payment.method === 'foc';
+  // A custom plan is a manager's decision for one walk-in booking; free of cost has nothing to charge.
+  const canCustomPlan = retail && !foc && ['super_admin', 'branch_manager'].includes(user.role);
+  const customPlan = canCustomPlan ? v.customPlan : null;
   const charged = (price) => (foc && price ? freeOfCost(price) : price);
-  const quoteFor = (service) => charged(quote({
+  const quoteFor = (service, options = retail ? planOverride(customPlan) : override) => charged(quote({
     originCity, destCity, service, weight: v.weight, length: v.length, width: v.width, height: v.height, plan: v.plan, parts,
     cod: v.cod, declaredValue: v.declaredValue, insurance: v.insurance, packaging: v.packaging, currency,
-  }, rateCard, override));
-  const quoteKey = JSON.stringify([originCity, destCity, v.service, v.weight, v.length, v.width, v.height, v.cod, v.declaredValue, v.insurance, v.packaging, currency, override?.discountPct, override.customRates, override.fuelPct, override.taxPct, v.plan, foc, parts]);
+  }, rateCard, options));
+  const quoteKey = JSON.stringify([originCity, destCity, v.service, v.weight, v.length, v.width, v.height, v.cod, v.declaredValue, v.insurance, v.packaging, currency, override?.discountPct, override.customRates, override.fuelPct, override.extraTaxes, override.account, customPlan, v.plan, foc, parts]);
   // eslint-disable-next-line
-  const q = useMemo(() => (originCity && destCity ? quoteFor(v.service) : null), [quoteKey, rateCard]);
+  const quoted = useMemo(() => (originCity && destCity && (retail || merchant) ? quoteFor(v.service) : null), [quoteKey, rateCard, retail, !merchant]);
+  const noRateText = quoted?.noRate ? `No ${shippingPlan(v.plan)?.label || 'delivery'} rate is set ${isMerchant ? 'on your account' : 'for this customer'} for this route and weight. ${isMerchant ? 'Please contact NCL.' : 'Add it on the customer form.'}` : '';
+  const q = noRateText ? null : quoted; // no price without the customer's own rate
   // eslint-disable-next-line
 
   const due = q?.total || 0;
   const duePKR = toPKR(due, currency);
+  // Taken from the COD when the sender is paid: the account's % for Corporate, the % on this booking for Retail.
+  const retailCod = retail && v.paymentType === 'cod';
+  const salesPct = retail ? v.codSalesPct : merchant?.salesTaxPct;
+  const whtPct = retail ? v.codWhtPct : merchant?.whtPct;
+  const codTax = codTaxes(retail ? '' : v.plan, v.paymentType === 'cod' ? v.cod : 0, salesPct, whtPct);
+  // Start from the rate card's %, when the Super Admin has set them there.
+  useEffect(() => {
+    if (!retailCod) return;
+    ['codSalesPct', 'codWhtPct'].forEach((k) => { if (!hasPct(getValues(k)) && hasPct(rateCard[k])) setValue(k, rateCard[k]); });
+    // eslint-disable-next-line
+  }, [retailCod, rateCard.codSalesPct, rateCard.codWhtPct]);
+  // Typed prices belong to one currency, so they go when the receiver's country changes it.
+  const rateCurrency = useRef(currency);
+  useEffect(() => {
+    if (rateCurrency.current === currency) return;
+    rateCurrency.current = currency;
+    setValue('customPlan', null);
+    // eslint-disable-next-line
+  }, [currency]);
+  const [planOpen, setPlanOpen] = useState(false);
+  const planButtons = canCustomPlan && (
+    <div className="ml-auto flex gap-1">
+      <button type="button" className={clsx('btn-outline btn-sm whitespace-nowrap', onePage && '!py-0')} onClick={() => (q ? setPlanOpen(true) : toast.error('Choose both cities first'))}>
+        {customPlan ? <Pencil size={12} aria-hidden /> : <Plus size={13} aria-hidden />} {customPlan ? 'Edit plan' : 'Custom plan'}
+      </button>
+      {customPlan && <button type="button" className={clsx('btn-ghost btn-sm whitespace-nowrap text-danger', onePage && '!py-0')} onClick={() => setValue('customPlan', null, { shouldDirty: true })}>Remove</button>}
+    </div>
+  );
+  const addPlan = ({ plan, salesPct: sales, whtPct: wht }) => {
+    setValue('customPlan', plan, { shouldDirty: true });
+    if (retailCod) { setValue('codSalesPct', sales, { shouldDirty: true, shouldValidate: true }); setValue('codWhtPct', wht, { shouldDirty: true, shouldValidate: true }); }
+    setPlanOpen(false);
+  };
   // Credit in use: charges billed to this account that are not cancelled.
   const outstanding = useMemo(() => sum(shipments.filter((x) => x.merchantId === merchantId && x.payment?.method === 'credit' && x.status !== 'Cancelled'), (x) => toPKR(x.charges.total, x.currency)), [shipments, merchantId]);
   const credit = { limit: merchant?.creditLimit || 0, outstanding, available: Math.max((merchant?.creditLimit || 0) - outstanding, 0) };
-  const ctx = { crossBorder, due, duePKR, credit, currency, saved, renameOk };
+  const ctx = { crossBorder, due, duePKR, credit, currency, saved, renameOk, noRateText, retailCodTax: retail ? codTax.sales + codTax.wht : 0 };
 
   // Cash is only taken at a counter, and COD deduction only exists on COD bookings.
-  // The account's payment type narrows the choice: COD deducts, Credit bills the account, Debit pays now.
+  // The account's payment type narrows the choice: COD deducts, Credit bills the account, Cash pays now.
   const methods = PAYMENT_METHODS.filter((m) => {
     if (retail) return (v.paymentType === 'cod' ? ['cod-deduct'] : ['cash', 'online', 'foc']).includes(m.value);
     if (m.value === 'foc') return false;
@@ -868,7 +934,7 @@ export function CreateShipment() {
     setValue('productType', value, { shouldValidate: true, shouldDirty: true });
     const t = PRODUCT_TYPES.find((p) => p.value === value) || {};
     const items = getValues('items');
-    if (t.document && items.length === 1 && !items[0].name) setValue('items.0', { ...items[0], name: 'Documents', unit: 'Envelope' }, { shouldValidate: true });
+    if (t.document && items.length === 1 && !items[0].name) setValue('items.0', { ...items[0], name: 'Documents' }, { shouldValidate: true });
     if (t.document && getValues('packaging') === 'none') setValue('packaging', 'flyer');
     if (t.fragile && getValues('packaging') === 'none') setValue('packaging', 'fragile');
     if (t.insure) setValue('insurance', true);
@@ -913,9 +979,9 @@ export function CreateShipment() {
   // Until the server answers (or if it cannot), count on from the parcels already loaded, so the number is always complete.
   const cn = useMemo(() => {
     if (serverCn || !originCity) return serverCn;
-    const prefix = `${cnPrefix(originCity)}-`;
-    const last = shipments.reduce((n, x) => (x.awb?.startsWith(prefix) ? Math.max(n, Number(x.awb.slice(prefix.length)) || 0) : n), 0);
-    return `${prefix}${String(last + 1).padStart(4, '0')}`;
+    const prefix = cnPrefix(originCity);
+    const last = shipments.reduce((n, x) => (x.awb?.startsWith(`${prefix}-`) ? Math.max(n, Number(x.awb.slice(prefix.length + 1)) || 0) : n), 0);
+    return cnOf(prefix, last + 1);
   }, [serverCn, originCity, shipments]);
 
   const onSubmit = async (data) => {
@@ -938,7 +1004,7 @@ export function CreateShipment() {
     try {
       // The server prices the booking and assigns the AWB; the draft stays until it succeeds.
       setBookError(null);
-      shipment = await createShipment({ ...data, parts: activeParts(data), payment });
+      shipment = await createShipment({ ...data, parts: activeParts(data), customPlan, payment });
     } catch (e) {
       toast.error(e.message);
       setBookError(e);
@@ -1005,7 +1071,6 @@ export function CreateShipment() {
     );
   }
 
-  const totalQty = sum(v.items, (i) => i.qty);
   const vol = sum(parts || [v], (p) => volumetricWeight(p.length, p.width, p.height));
   const method = v.payment.method;
   // A customer account only offers the payment types enabled on it.
@@ -1016,6 +1081,12 @@ export function CreateShipment() {
   const change = method === 'cash' && Number(v.payment.received) >= due ? Number(v.payment.received) - due : 0;
   const collectNow = v.paymentType !== 'topay' && ['cash', 'online'].includes(method);
 
+  const cnNumber = (
+    <div className="flex items-baseline gap-x-2 whitespace-nowrap" data-cn>
+      <span className="text-xs font-semibold text-ink-muted">CN number</span>
+      <output className="font-mono text-base font-bold text-ink sm:text-lg">{cn || 'Choose the sender city'}</output>
+    </div>
+  );
   const layoutActions = (
           <>
           {restored && onePage && (
@@ -1035,9 +1106,10 @@ export function CreateShipment() {
   return (
     <div>
       {onePage ? (
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h1 className="text-lg text-ink">Create Shipment</h1>
-          <div className="flex flex-wrap items-center gap-2">{layoutActions}</div>
+        <div className="card mb-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2">
+          {cnNumber}
+          <h1 className="order-first whitespace-nowrap text-lg leading-tight text-ink">Create Shipment</h1>
+          <div className="flex flex-wrap items-center gap-2 sm:ms-auto">{layoutActions}</div>
         </div>
       ) : (
       <PageHeader
@@ -1046,10 +1118,7 @@ export function CreateShipment() {
       />
       )}
 
-      <div className="card mb-2 flex flex-wrap items-baseline gap-x-3 px-4 py-2" data-cn>
-        <span className="text-xs font-semibold text-ink-muted">CN number</span>
-        <output className="font-mono text-lg font-bold text-ink">{cn || 'Choose the sender city'}</output>
-      </div>
+      {!onePage && <div className="card mb-2 px-4 py-2">{cnNumber}</div>}
 
       {restored && !onePage && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-white px-3 py-2 text-sm">
@@ -1066,7 +1135,7 @@ export function CreateShipment() {
           className={clsx(
             'min-w-0',
             onePage
-              ? 'space-y-2 text-[12.5px] [&_.btn-sm]:!py-1 [&_.btn-sm]:!text-xs [&_.choice-card]:!gap-0 [&_.choice-card]:!px-2 [&_.choice-card]:!py-1.5 [&_.choice-card]:!text-xs [&_.field-hint]:hidden [&_.gap-3]:!gap-2 [&_.gap-y-5]:!gap-y-1.5 [&_.input]:!h-8 [&_.input]:!rounded-lg [&_.input]:!px-2.5 [&_.input]:!py-0.5 [&_.input]:!text-[12.5px] [&_.label]:!mb-0.5 [&_.label]:!text-[11px] [&_.space-y-4>*+*]:!mt-1.5 [&_.space-y-5>*+*]:!mt-1.5 [&_.text-sm]:!text-[12.5px] [&_textarea.input]:!h-auto'
+              ? 'booking-page space-y-2'
               : 'card lg:col-span-2',
           )}
         >
@@ -1077,7 +1146,8 @@ export function CreateShipment() {
               <p className="mt-0.5 text-sm text-ink-muted">{STEPS[step].desc}</p>
             </div>
           )}
-          <div className={onePage ? 'gap-2 md:columns-2 xl:columns-3 2xl:columns-4 [&>section]:mb-2 [&>section]:break-inside-avoid' : 'px-5 py-5 sm:px-6'}>
+          <div className={onePage ? 'booking-grid' : 'px-5 py-5 sm:px-6'}>
+            <Column onePage={onePage}>
             {show(0) && (<Section n={0} onePage={onePage}>
               <div className="space-y-5">
                 {!isMerchant && (
@@ -1094,12 +1164,12 @@ export function CreateShipment() {
                           onClick={() => chooseType(value)}
                           aria-pressed={v.bookingType === value}
                           className={clsx(
-                            'flex items-center gap-2.5 rounded-xl border px-3 py-2 text-start text-sm transition',
+                            'flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-start text-sm transition',
                             v.bookingType === value ? 'border-primary-hover bg-primary-light ring-1 ring-primary-hover' : 'border-line hover:bg-surface',
                           )}
                         >
-                          <span className={clsx('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', v.bookingType === value ? 'bg-primary text-ink' : 'bg-surface text-ink-muted')}><Icon size={18} aria-hidden /></span>
-                          <span className="flex items-center gap-2 font-semibold">{title}{value === 'retail' && <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-ink-muted ring-1 ring-line">Default</span>}</span>
+                          <span className={clsx('flex h-7 w-7 shrink-0 items-center justify-center rounded-lg', v.bookingType === value ? 'bg-primary text-ink' : 'bg-surface text-ink-muted')}><Icon size={18} aria-hidden /></span>
+                          <span className="flex items-center gap-2 font-semibold">{title}{value === 'retail' && <span className="hidden rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-ink-muted ring-1 ring-line sm:inline xl:hidden 2xl:inline">Default</span>}</span>
                         </button>
                       ))}
                     </div>
@@ -1150,7 +1220,7 @@ export function CreateShipment() {
                         if (p) { setValue('sender.address', p.address, { shouldValidate: true }); setValue('sender.city', p.city, { shouldValidate: true }); }
                       }}
                     >
-                      {merchant.pickups.map((p) => <option key={p.id} value={p.id}>{p.label} - {p.address}</option>)}
+                      {merchant.pickups.map((p) => <option key={p.id} value={p.id}>{p.address}{p.address.toLowerCase().includes((p.city || '').toLowerCase()) ? '' : `, ${p.city}`}</option>)}
                     </select>
                   </div>
                 )}
@@ -1158,10 +1228,17 @@ export function CreateShipment() {
                   cnicRequired={retail} showAlt={senderHasAlt || !!v.sender.altPhone}
                   onToggleAlt={(on) => { setSenderHasAlt(on); if (!on) setValue('sender.altPhone', '', { shouldValidate: true, shouldDirty: true }); }}
                 />
-                {needsBank && <SenderBankForm register={register} errors={errors} banks={banks} bankName={v.sender.bankName} />}
+                {needsBank && <SenderBankForm register={register} errors={errors} banks={banks} bankName={v.sender.bankName} other={!!v.sender.bankOther} iban={v.sender.iban || ''}
+                  onBank={(b) => {
+                    setValue('sender.bankOther', b === OTHER_BANK ? 'yes' : '', { shouldDirty: true });
+                    setValue('sender.bankName', b === OTHER_BANK ? '' : b, { shouldDirty: true, shouldValidate: true });
+                  }}
+                />}
               </div>
             </Section>)}
 
+            </Column>
+            <Column onePage={onePage}>
             {show(1) && (<Section n={1} onePage={onePage}>
               <div className="space-y-5">
                 {merchant?.receivers?.length > 0 && (
@@ -1193,48 +1270,34 @@ export function CreateShipment() {
                     format={cleanPhoneInput}
                     hint={lookingUp ? 'Checking saved receivers...' : saved ? `Saved receiver: ${saved.name} (${saved.shipments_count} earlier shipment${saved.shipments_count === 1 ? '' : 's'})` : receiverKey ? 'New receiver: saved when you book' : 'Saved receivers are found by phone'}
                   />
-                  {showAlt ? (
-                    <Field label="Second phone" name="receiver.altPhone" register={register} errors={errors} {...phoneInputProps} placeholder="Receiver's other number, e.g. 0321 7654321" format={cleanPhoneInput} />
-                  ) : <div className="hidden sm:block" />}
-                  <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 accent-primary-hover"
-                      checked={showAlt}
-                      onChange={(e) => {
-                        setHasAlt(e.target.checked);
-                        if (!e.target.checked) setValue('receiver.altPhone', '', { shouldValidate: true, shouldDirty: true });
-                      }}
-                    />
-                    Receiver has a second phone number
-                  </label>
+                  <Field label="Full name" name="receiver.name" register={register} errors={errors} required placeholder="Receiver's full name, e.g. Sara Ahmed" maxLength={80} />
                 </div>
                 <ContactSuggestions rows={suggestions} digits={needle} typed={receiverPhone} label="receiver" onPick={pickSuggestion} />
                 {needle.length >= 3 && !suggestions.length && !saved && !lookingUp && (
                   <p className="flex items-center gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
-                    <UserPlus size={16} aria-hidden /> <span><b>New receiver.</b> Saved when you book.</span>
+                    <UserPlus size={16} className="shrink-0" aria-hidden /> <span><b>New receiver.</b> Saved when you book.</span>
                   </p>
                 )}
                 {nameClash && (
                   <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-light px-3 py-2 text-sm text-danger-dark">
-                    <span className="flex items-center gap-2"><AlertTriangle size={16} aria-hidden /> This number is already saved for <b>{saved.name}</b>{saved.city ? `, ${saved.city}` : ''}.</span>
-                    <span className="flex gap-2">
+                    <span className="flex gap-2"><AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden /><span>This number is already saved for <b>{saved.name}</b>{saved.city ? `, ${saved.city}` : ''}.</span></span>
+                    <span className="flex flex-wrap gap-2">
                       <button type="button" className="btn-primary btn-sm" onClick={() => { fillFrom(saved); toast.success('Saved details filled in'); }}>Use saved details</button>
                       <button type="button" className="btn-outline btn-sm" onClick={() => { setRenameOk(true); trigger('receiver.name'); toast.info(`The saved name will change to "${getValues('receiver.name')}" when you book`); }}>Update saved name</button>
                     </span>
                   </div>
                 )}
                 {saved && !nameClash && filledFrom.current === saved.id && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary-light px-3 py-2 text-sm">
-                    <span className="flex items-center gap-2"><UserCheck size={16} aria-hidden /> Saved receiver <b>{saved.name}</b> filled in. Check the address before continuing.</span>
-                    <button type="button" className="btn-ghost btn-sm" onClick={() => { clearFilled(); toast.info('Fields cleared'); }}>Clear</button>
+                  <div className="flex items-center gap-2 rounded-lg bg-primary-light px-2.5 py-1.5 text-sm">
+                    <UserCheck size={16} className="shrink-0" aria-hidden />
+                    <span className="min-w-0 flex-1"><b>{saved.name}</b> filled in. Check the address.</span>
+                    <button type="button" className="btn-ghost btn-sm shrink-0" onClick={() => { clearFilled(); toast.info('Fields cleared'); }}>Clear</button>
                   </div>
                 )}
                 {cnicClash && (
                   <Notice tone="warn">CNIC {receiverCnic} is already saved for <b>{cnicClash.name}</b> ({cnicClash.phone}). Make sure this is the same person.</Notice>
                 )}
                 <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
-                  <Field label="Full name" name="receiver.name" register={register} errors={errors} required placeholder="Receiver's full name, e.g. Sara Ahmed" maxLength={80} />
                   <Field
                     label="CNIC"
                     name="receiver.cnic"
@@ -1245,10 +1308,6 @@ export function CreateShipment() {
                     placeholder="35202-1234567-1"
                     hint="Pakistani CNIC, 13 digits. Dashes are added as you type"
                   />
-                  <Field label="Complete address" name="receiver.address" register={register} errors={errors} required placeholder="House / flat no., street, block, area, e.g. House 12, Street 4, Block B, Gulberg" maxLength={250} className="sm:col-span-2" />
-                  <Field label="Nearest landmark" name="receiver.landmark" register={register} errors={errors} placeholder="Optional, e.g. near Jamia Masjid / opposite Bank Alfalah" maxLength={120} className="sm:col-span-2" />
-                </div>
-                <div className="grid gap-x-4 gap-y-5 sm:grid-cols-3">
                   <Field label="City" name="receiver.city" register={register} errors={errors} required>
                     <CitySelect name="receiver.city" control={control} />
                   </Field>
@@ -1266,11 +1325,28 @@ export function CreateShipment() {
                     <label htmlFor="region" className="label">Region</label>
                     <input id="region" className="input bg-surface" readOnly tabIndex={-1} value={destInfo ? `${destInfo.region}${destInfo.remote ? ' (remote area)' : ''}` : ''} placeholder="Set from city" />
                   </div>
+                  <Field label="Complete address" name="receiver.address" register={register} errors={errors} required placeholder="House / flat no., street, block, area, e.g. House 12, Street 4, Block B, Gulberg" maxLength={250} className="sm:col-span-2" />
+                  <Field label="Nearest landmark" name="receiver.landmark" register={register} errors={errors} placeholder="Optional, e.g. near Jamia Masjid / opposite Bank Alfalah" maxLength={120} className="sm:col-span-2" />
+                  <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 shrink-0 accent-primary-hover"
+                      checked={showAlt}
+                      onChange={(e) => {
+                        setHasAlt(e.target.checked);
+                        if (!e.target.checked) setValue('receiver.altPhone', '', { shouldValidate: true, shouldDirty: true });
+                      }}
+                    />
+                    Receiver has a second phone number
+                  </label>
+                  {showAlt && <Field label="Second phone" name="receiver.altPhone" register={register} errors={errors} {...phoneInputProps} placeholder="Receiver's other number, e.g. 0321 7654321" format={cleanPhoneInput} className="sm:col-span-2" />}
                 </div>
                 {crossBorder && <Notice>Cross-border lane: this ships as International and charges and COD are in {currency}.</Notice>}
               </div>
             </Section>)}
 
+            </Column>
+            <Column onePage={onePage}>
             {show(2) && (<Section n={2} onePage={onePage}>
               <div className="space-y-4">
                 <Field label="Product type" name="productType" register={register} errors={errors} required hint={type.hint}>
@@ -1306,21 +1382,9 @@ export function CreateShipment() {
                               <FieldError message={e.hsCode?.message} />
                             </div>
                           )}
-                          <div className="sm:col-span-2">
-                            <label htmlFor={`items.${i}.qty`} className="label">Qty<span className="text-danger"> *</span></label>
-                            <input id={`items.${i}.qty`} type="number" min={1} placeholder="1" className={clsx('input', e.qty && 'input-error')} {...register(`items.${i}.qty`)} />
-                            <FieldError message={e.qty?.message} />
-                          </div>
-                          <div className="sm:col-span-4">
-                            <label htmlFor={`items.${i}.unit`} className="label">Unit<span className="text-danger"> *</span></label>
-                            <select id={`items.${i}.unit`} className={clsx('input', e.unit && 'input-error')} {...register(`items.${i}.unit`)}>
-                              {UNITS.map((u) => <option key={u}>{u}</option>)}
-                            </select>
-                            <FieldError message={e.unit?.message} />
-                          </div>
-                          <div className="col-span-2 sm:col-span-6">
+                          <div className="col-span-2 sm:col-span-12">
                             <label htmlFor={`items.${i}.value`} className="label whitespace-nowrap tracking-tight">Estimated product price ({currency})<span className="text-danger"> *</span></label>
-                            <input id={`items.${i}.value`} type="number" min={0} placeholder="Price of one unit" className={clsx('input', e.value && 'input-error')} {...register(`items.${i}.value`)} />
+                            <input id={`items.${i}.value`} type="number" min={0} placeholder="Total price of this product" className={clsx('input', e.value && 'input-error')} {...register(`items.${i}.value`)} />
                             <FieldError message={e.value?.message} />
                           </div>
                         </div>
@@ -1331,17 +1395,17 @@ export function CreateShipment() {
                 <FieldError message={errors.items?.message || errors.items?.root?.message} />
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2">
                   <button type="button" className="btn-outline btn-sm" onClick={() => append(blankItem())}><Plus size={13} aria-hidden /> Add product</button>
-                  <p className="text-sm">{fields.length} product(s), {totalQty} unit(s). Declared value <b className="tabular-nums">{fmtCurrency(v.declaredValue, currency)}</b></p>
+                  <p className="text-sm">{fields.length} product(s). Declared value <b className="tabular-nums">{fmtCurrency(v.declaredValue, currency)}</b></p>
                 </div>
               </div>
             </Section>)}
 
             {show(3) && (<Section n={3} onePage={onePage}>
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-[2fr_3fr_4fr]">
                   <Field label="Pieces" name="pieces" type="number" register={register} errors={errors} required placeholder="e.g. 1" hint="One label per piece" />
-                  <Field label="Total weight (kg)" name="weight" type="number" step="0.1" register={register} errors={errors} required placeholder="e.g. 0.5" readOnly={!!parts} title={parts ? 'Sum of the pieces below' : undefined} />
-                  <Field label="Packaging" name="packaging" register={register} errors={errors} className="col-span-2">
+                  <Field label="Weight (kg)" name="weight" type="number" step="0.1" register={register} errors={errors} required placeholder="e.g. 0.5" readOnly={!!parts} title={parts ? 'Sum of the pieces below' : undefined} />
+                  <Field label="Packaging" name="packaging" register={register} errors={errors} className="col-span-2 sm:col-span-1">
                     <select id="packaging" className="input" {...register('packaging')}>
                       {PACKAGING.map((p) => <option key={p.value} value={p.value}>{p.label}{p.fee ? ` (Rs ${p.fee})` : ''}</option>)}
                     </select>
@@ -1377,7 +1441,7 @@ export function CreateShipment() {
                     </div>
                   </div>
                 ) : Number(v.weight) >= DIMS_FROM_KG ? (
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-3 gap-2">
                     <Field label="Length (cm)" name="length" type="number" register={register} errors={errors} required placeholder="e.g. 30" min="1" />
                     <Field label="Width (cm)" name="width" type="number" register={register} errors={errors} required placeholder="e.g. 20" min="1" />
                     <Field label="Height (cm)" name="height" type="number" register={register} errors={errors} required placeholder="e.g. 15" min="1" />
@@ -1386,7 +1450,7 @@ export function CreateShipment() {
                   <p className="field-hint text-xs text-ink-muted">Under {DIMS_FROM_KG} kg the size is not needed. From {DIMS_FROM_KG} kg, length, width and height are required.</p>
                 )}
                 {onePage ? (
-                  <p className="rounded-lg bg-surface px-2.5 py-1.5 text-[11.5px] text-ink-muted">
+                  <p className="rounded-lg bg-surface px-2.5 py-1.5 text-[11px] tracking-tight text-ink-muted">
                     Actual <b className="text-ink">{Number(v.weight) || 0} kg</b> · Volumetric <b className="text-ink">{Math.round(vol * 100) / 100} kg</b> · Chargeable <b className="text-ink">{q ? q.chargeableWeight : '-'} kg</b>
                   </p>
                 ) : (
@@ -1400,11 +1464,13 @@ export function CreateShipment() {
               </div>
             </Section>)}
 
+            </Column>
+            <Column onePage={onePage}>
             {show(4) && (<Section n={4} onePage={onePage}>
               <div className="space-y-5">
                 <fieldset>
                   <legend className="label">Service type<span className="text-danger"> *</span></legend>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className={clsx('grid grid-cols-2 gap-1.5', !onePage && 'sm:grid-cols-4')}>
                     {BOOKING_SERVICES.map((s) => (
                         <ChoiceCard
                           key={s.value}
@@ -1423,9 +1489,9 @@ export function CreateShipment() {
                 {/* The payment type is chosen in the Sender section. */}
 
                 {v.paymentType === 'cod' && (
-                  <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
+                  <div className={clsx('grid gap-x-4 gap-y-5', retail ? 'cod-row' : 'sm:grid-cols-2')}>
                     <Field
-                      label={`COD amount (${currency})`}
+                      label={retail && currency === 'PKR' ? 'COD amount' : `COD amount (${currency})`}
                       name="cod"
                       type="number"
                       register={register}
@@ -1434,43 +1500,42 @@ export function CreateShipment() {
                       placeholder="Amount the rider collects, e.g. 3500"
                       hint={v.declaredValue > 0 ? `Goods value is ${fmtCurrency(v.declaredValue, currency)}` : undefined}
                     />
+                    {retail && <Field label="Sales tax %" name="codSalesPct" type="number" min={0} max={100} step="any" inputMode="decimal" register={register} errors={errors} required />}
+                    {retail && <Field label="Withholding tax %" name="codWhtPct" type="number" min={0} max={100} step="any" inputMode="decimal" register={register} errors={errors} required />}
                   </div>
                 )}
                 <div>
                   <label className="flex items-center gap-2 text-sm">
                     <input type="checkbox" className="h-4 w-4 accent-primary-hover" disabled={type.mustInsure} {...register('insurance')} />
-                    Insure parcel ({rateCard.insurancePct}% of declared value{v.declaredValue > 0 ? `, ${fmtCurrency((v.declaredValue * rateCard.insurancePct) / 100, currency)}` : ''})
+                    Insure parcel ({rateCard.insurancePct}%{v.declaredValue > 0 ? `, ${fmtCurrency((v.declaredValue * rateCard.insurancePct) / 100, currency)}` : ''})
                   </label>
                   <FieldError message={errors.insurance?.message} />
                 </div>
                 <Field label="Delivery instructions" name="notes" register={register} errors={errors}>
-                  <textarea id="notes" rows={onePage ? 1 : 2} className={clsx('input', errors.notes && 'input-error')} placeholder="Call before delivery, office hours only, handle with care..." {...register('notes')} />
+                  <textarea id="notes" rows={onePage && retailCod ? 1 : 2} className={clsx('input resize-none', errors.notes && 'input-error')} placeholder={onePage && retailCod ? 'Call before delivery...' : 'Call before delivery, office hours only, handle with care...'} {...register('notes')} />
                 </Field>
               </div>
             </Section>)}
 
-            {show(5) && (<Section n={5} onePage={onePage}>{v.paymentType === 'topay' ? (
+            {show(5) && (<Section n={5} onePage={onePage} action={planButtons}>{v.paymentType === 'topay' ? (
               <div className="space-y-5">
                 <Notice>To Pay booking: nothing is collected now. The rider collects the delivery charges from the receiver at the door.</Notice>
-                <div className="flex items-baseline justify-between rounded-lg bg-surface p-3">
-                  <span className="text-sm">Rider collects at delivery</span>
-                  <span className="text-2xl font-black tabular-nums">{fmtCurrency(due, currency)}</span>
-                </div>
+                <PriceCard q={quoted} noRateText={noRateText} currency={currency} totalLabel="Rider collects" />
+                {!onePage && planButtons}
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="flex items-baseline justify-between rounded-lg bg-surface p-3">
-                  <span className="text-sm">Delivery charges due</span>
-                  <span className="text-2xl font-black tabular-nums">{fmtCurrency(due, currency)}</span>
-                </div>
-                <p className="text-sm text-ink-muted">
+                <PriceCard q={quoted} noRateText={noRateText} currency={currency} totalLabel="Delivery charges" cod={method === 'cod-deduct' ? Number(v.cod) || 0 : 0} codTax={codTax}
+                  salesPct={salesPct} whtPct={whtPct} paidLabel={retail ? 'Paid to sender' : 'Paid to customer'} />
+                <p className={clsx('text-sm text-ink-muted', method === 'cod-deduct' && 'hidden')}>
                   {method ? <>Paid by <b className="text-ink">{method === 'cash' ? 'Hand cash' : method === 'online' ? 'Online transfer' : paymentMethodLabel(method)}</b></> : 'Choose the payment type in the Sender section.'}
                 </p>
+                {!onePage && planButtons}
 
                 {method === 'cash' && (
                   <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
                     <div>
-                      <label htmlFor="payment.received" className="label">Cash received ({currency})<span className="text-danger"> *</span></label>
+                      <label htmlFor="payment.received" className="label">Received ({currency})<span className="text-danger"> *</span></label>
                       <div className="flex gap-2">
                         <input id="payment.received" type="number" min={0} placeholder="Cash given by the sender" className={clsx('input', errors.payment?.received && 'input-error')} {...register('payment.received')} />
                         <button type="button" className="btn-outline whitespace-nowrap" onClick={() => setValue('payment.received', String(due), { shouldValidate: true })}>Exact</button>
@@ -1503,11 +1568,10 @@ export function CreateShipment() {
                     <div><dt className="text-xs text-ink-muted">After booking</dt><dd className="font-semibold">{fmtCurrency(credit.available - duePKR)}</dd></div>
                   </dl>
                 )}
-                {method === 'cod-deduct' && (
-                  <Notice>{fmtCurrency(due, currency)} is deducted from the COD of {fmtCurrency(v.cod, currency)}. The sender receives {fmtCurrency(Math.max(Number(v.cod) - due, 0), currency)} at settlement.</Notice>
-                )}
               </div>
             )}</Section>)}
+
+            </Column>
 
             {!onePage && step === 6 && (
               <div className="space-y-5">
@@ -1531,7 +1595,7 @@ export function CreateShipment() {
                     <p className="text-ink-muted">CNIC: {v.receiver.cnic}</p>
                   </ReviewBlock>
                   <ReviewBlock title={`Products (${productTypeLabel(v.productType)})`} step={2} onEdit={setStep}>
-                    <ul>{v.items.map((i, idx) => <li key={idx} className="flex justify-between gap-2"><span className="truncate">{i.qty} {i.unit} x {i.name}</span><span className="tabular-nums">{fmtCurrency(i.qty * i.value, currency)}</span></li>)}</ul>
+                    <ul>{v.items.map((i, idx) => <li key={idx} className="flex justify-between gap-2"><span className="truncate">{i.name}</span><span className="tabular-nums">{fmtCurrency(i.value, currency)}</span></li>)}</ul>
                     <p className="border-t border-line pt-1 font-medium">Declared {fmtCurrency(v.declaredValue, currency)}</p>
                   </ReviewBlock>
                   <ReviewBlock title="Package" step={3} onEdit={setStep}>
@@ -1563,8 +1627,8 @@ export function CreateShipment() {
             </Notice>
           )}
           {onePage ? (
-            <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-line bg-white/95 py-1.5 pe-20 ps-3 shadow-lift backdrop-blur">
-              <div className="min-w-0 flex-1 text-xs text-ink-muted">
+            <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-line bg-white/95 sm:gap-x-4 py-1.5 pe-20 ps-3 shadow-lift backdrop-blur">
+              <div className="hidden min-w-0 flex-1 text-xs text-ink-muted sm:block">
                 <p className="truncate font-semibold text-ink">
                   {retail ? 'Retail' : merchant ? merchant.name : 'Corporate'}
                   {originCity && destCity ? ` · ${originCity} → ${destCity}` : ''}
@@ -1575,14 +1639,14 @@ export function CreateShipment() {
                 {q ? (
                   <p className="truncate tabular-nums">
                     {foc ? `Free of cost (normal price ${fmtCurrency(q.waived, currency)})` : [
-                      ['Freight', q.base + q.weight], ['Fuel', q.fuel], ['Remote', q.remote], ['COD fee', q.codFee], ['Insurance', q.insurance], ['Packing', q.packaging], ['Tax', q.tax],
+                      ['Freight', q.base + q.weight], ['Fuel', q.fuel], ['Remote', q.remote], ['COD fee', q.codFee], ['Insurance', q.insurance], ['Packing', q.packaging], ...q.extraLines.map((x) => [x.name, x.amount]), ...q.taxLines.map((t) => [t.name, t.amount]),
                     ].filter(([, n]) => n).map(([l, n]) => `${l} ${fmtCurrency(n, currency)}`).join(' + ')}
                   </p>
-                ) : <p>Choose both cities to see the price.</p>}
+                ) : <p className={clsx(noRateText && 'text-danger')}>{noRateText || 'Choose both cities to see the price.'}</p>}
               </div>
               <button type="button" className="text-xs font-medium text-ink-muted hover:text-danger" onClick={() => { writeDraft(draftKey, null); navigate('/shipments'); }}>Discard</button>
-              {q && <span className="text-sm">Total <b className="text-lg tabular-nums text-ink">{fmtCurrency(due, currency)}</b></span>}
-              <button type="submit" data-book="yes" className="btn-primary !py-1.5" disabled={booking}>{booking ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <CheckCircle2 size={15} aria-hidden />} {booking ? 'Booking...' : 'Book shipment'}</button>
+              {q && <span className="order-first flex-1 whitespace-nowrap text-sm sm:order-none sm:flex-none"><span className="hidden sm:inline">Total </span><b className="text-lg tabular-nums text-ink">{fmtCurrency(due, currency)}</b></span>}
+              <button type="submit" data-book="yes" className="btn-primary !py-1.5" disabled={booking}>{booking ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <CheckCircle2 size={15} aria-hidden />} {booking ? 'Booking...' : <span>Book<span className="hidden sm:inline"> shipment</span></span>}</button>
             </div>
           ) : (
           <div className="flex items-center justify-between gap-3 border-t border-line bg-surface px-5 py-4 sm:px-6">
@@ -1599,7 +1663,7 @@ export function CreateShipment() {
           <dl className="mb-3 space-y-1.5 text-sm">
             <div className="flex justify-between gap-2"><dt className="text-ink-muted">Booking</dt><dd className="truncate text-end font-medium">{retail ? 'Retail (walk-in)' : merchant ? `Corporate · ${merchant.name}` : 'Corporate'}</dd></div>
             <div className="flex justify-between gap-2"><dt className="text-ink-muted">Receiver</dt><dd className="truncate text-end font-medium">{v.receiver.name || '-'}{destCity ? `, ${destCity}` : ''}</dd></div>
-            <div className="flex justify-between gap-2"><dt className="text-ink-muted">Products</dt><dd className="text-end">{fields.length} ({totalQty} units)</dd></div>
+            <div className="flex justify-between gap-2"><dt className="text-ink-muted">Products</dt><dd className="text-end">{fields.length}</dd></div>
             <div className="flex justify-between gap-2"><dt className="text-ink-muted">Package</dt><dd className="text-end">{v.pieces || 0} pc, {v.weight || 0} kg</dd></div>
             <div className="flex justify-between gap-2"><dt className="text-ink-muted">Service</dt><dd className="text-end">{serviceLabel(v.service)}, {activeTerm ? activeTerm.label : paymentTypeLabel(v.paymentType)}</dd></div>
           </dl>
@@ -1607,16 +1671,16 @@ export function CreateShipment() {
           {q && (
             <div className="border-t border-line pt-2">
               <p className="mb-2 text-xs text-ink-muted">{originCity} to {destCity} - Zone {q.zone} - {q.chargeableWeight} kg chargeable{q.areaRule ? ` - ${q.areaRule.value} rate` : ''}</p>
-              <PriceLine label="Base freight" value={q.base} currency={currency} />
-              <PriceLine label="Extra weight" value={q.weight} currency={currency} />
+              <PriceLine label={`Base freight (${q.chargeableWeight} kg)`} value={q.base + q.weight} currency={currency} />
               <PriceLine label={`Fuel surcharge (${q.fuelPct}%)`} value={q.fuel} currency={currency} />
               <PriceLine label="Remote area" value={q.remote} currency={currency} />
               <PriceLine label="COD fee" value={q.codFee} currency={currency} />
               <PriceLine label="Insurance" value={q.insurance} currency={currency} />
               <PriceLine label="Packaging" value={q.packaging} currency={currency} />
-              <PriceLine label={`Tax (${q.taxPct}%)`} value={q.tax} currency={currency} />
+              {q.extraLines.map((x, i) => <PriceLine key={`x${i}`} label={x.name} value={x.amount} currency={currency} />)}
+              {taxLinesShown(q).map((t) => <PriceLine key={t.label} label={t.label} value={t.amount} currency={currency} />)}
               <PriceLine label="Total" value={q.total} currency={currency} bold />
-              {q.customRate && <p className="mt-2 rounded bg-primary-light px-2 py-1 text-xs">Custom plan price for this region used as base freight.</p>}
+              {q.customRate && q.cardFreight == null && <p className="mt-2 rounded bg-primary-light px-2 py-1 text-xs">Custom plan price for this region used as base freight.</p>}
               {!q.customRate && override?.discountPct > 0 && <p className="mt-2 rounded bg-primary-light px-2 py-1 text-xs">Contract discount of {override.discountPct}% applied to freight.</p>}
               <div className="mt-3 space-y-1 rounded-lg bg-surface p-2 text-xs">
                 {collectNow && <p className="flex justify-between"><span>Collect now</span><b>{fmtCurrency(due, currency)}</b></p>}
@@ -1630,6 +1694,20 @@ export function CreateShipment() {
           )}
         </Card>
       </div>
+      {planOpen && canCustomPlan && q && (
+        <CustomPlanModal
+          onClose={() => setPlanOpen(false)}
+          plan={customPlan}
+          card={quoteFor(v.service, null)}
+          quoteWith={(plan) => quoteFor(v.service, planOverride(plan))}
+          currency={currency}
+          isCod={retailCod}
+          cod={v.cod}
+          salesPct={v.codSalesPct}
+          whtPct={v.codWhtPct}
+          onAdd={addPlan}
+        />
+      )}
     </div>
   );
 }

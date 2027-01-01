@@ -144,15 +144,17 @@ export const branches = [
 export const BRANCH_TYPES = ['Hub', 'Office', 'Warehouse', 'Franchise'];
 
 // ---------------------------------------------------------------- CN numbers
-// NCL-LHE-311226-0001: company, sender city, date (Pakistan time, DDMMYY), that city's count for the day.
-// The city part is at most 3 characters, which keeps the number inside the 20-character awb column.
+// NCL-LHE-311226-000001: company, sender city, date (Pakistan time, DDMMYY), that city's count for the day.
+// The city part is at most 3 characters, so the whole number is at most 21 (the awb columns hold 30).
 export const cnPrefix = (cityName, at = Date.now()) => {
   const [y, m, d] = new Date(at + 5 * 3600000).toISOString().slice(0, 10).split('-');
   return `NCL-${String(CITY_MAP[cityName]?.code || 'PAK').slice(0, 3)}-${d}${m}${y.slice(2)}`;
 };
-/** A CN as it is stored, however it was typed: "ncl lhe 311226 0001" and "NCLLHE3112260001" both work. */
+/** The full CN: the day's count is always 6 digits (numbers booked before January 2027 may have 4). */
+export const cnOf = (prefix, n) => `${prefix}-${String(n).padStart(6, '0')}`;
+/** A CN as it is stored, however it was typed: "ncl lhe 311226 000001" and "NCLLHE311226000001" both work. */
 export const normalizeCn = (text) => {
   const code = String(text || '').trim().toUpperCase().replace(/[\s-]/g, '');
-  const m = code.match(/^NCL([A-Z0-9]{2,3})(\d{6})(\d{4,5})$/);
+  const m = code.match(/^NCL([A-Z]{2,3}|[A-Z0-9]{2,3})(\d{6})(\d{4,6})$/);
   return m ? `NCL-${m[1]}-${m[2]}-${m[3]}` : code;
 };

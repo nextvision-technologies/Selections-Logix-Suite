@@ -274,7 +274,7 @@ const mapDeposit = (r) => ({
 });
 const mapPayout = (r) => ({
   id: r.id, batch: r.batch, merchantId: r.merchant_id, txnIds: parseIds(r.txn_ids), shipments: r.shipments, gross: r.gross, shipping: r.shipping,
-  codFee: r.cod_fee, returns: r.returns, wht: Number(r.wht) || 0, net: r.net, status: r.status, createdAt: r.created_at, paidAt: r.paid_at, reference: r.reference || '',
+  codFee: r.cod_fee, returns: r.returns, salesTax: Number(r.sales_tax) || 0, wht: Number(r.wht) || 0, net: r.net, status: r.status, createdAt: r.created_at, paidAt: r.paid_at, reference: r.reference || '',
 });
 
 export const listShipments = () => listAll(T.shipments, [Query.orderDesc('$createdAt')]).then((rows) => rows.map(mapShipmentRow));

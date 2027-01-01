@@ -48,6 +48,12 @@ export function isIban(v) {
 }
 export const IBAN_MESSAGE = 'IBAN starts with 2 letters, then letters and digits only (Pakistan: 24 characters, e.g. PK36SCBL0000001123456702)';
 
+/** Where a walk-in sender's COD is paid: an IBAN, a plain account number or a wallet number.
+ *  Basic check only: 8-34 letters and digits, at least 6 of them digits. Spaces and dashes are ignored. */
+export const normalizeAccount = (v = '') => String(v).replace(/[\s-]+/g, '').toUpperCase();
+export const isAccount = (v) => /^(?=(?:.*\d){6})[A-Z0-9]{8,34}$/.test(normalizeAccount(v));
+export const ACCOUNT_MESSAGE = 'Enter the IBAN or account number (8-34 letters and digits)';
+
 // ---- Names -----------------------------------------------------------------------------
 // People: letters, spaces, dot, apostrophe, hyphen. Businesses also allow digits and & , ( ) /.
 export const isPersonName = (v) => /^[\p{L}][\p{L} .'-]{1,79}$/u.test(String(v || '').trim());
