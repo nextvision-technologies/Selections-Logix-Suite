@@ -1,7 +1,7 @@
 // Database calls, one function per operation. Pages use these instead of talking to Appwrite
 // directly, so table names live in one place. Reads go to the tables (row permissions decide
 // what each role sees); writes go through the `api` function (functions/api).
-import { BUCKET, ID, Query, T, callApi, friendlyError, getRow, listAll, storage } from './appwrite.js';
+import { BUCKET, DB, ID, Query, T, callApi, friendlyError, getRow, listAll, storage, tablesDB } from './appwrite.js';
 
 export const MAX_DOC_BYTES = 10 * 1024 * 1024;
 export const DOC_MIME = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
@@ -278,6 +278,9 @@ const mapPayout = (r) => ({
 });
 
 export const listShipments = () => listAll(T.shipments, [Query.orderDesc('$createdAt')]).then((rows) => rows.map(mapShipmentRow));
+/** The newest bookings this user can see (to check whether a booking went through when the connection dropped). */
+export const listRecentShipments = () => tablesDB.listRows({ databaseId: DB, tableId: T.shipments, queries: [Query.orderDesc('$createdAt'), Query.limit(50)] })
+  .then(({ rows }) => rows.map(mapShipmentRow));
 export const listCodTxns = () => listAll(T.codTxns, [Query.orderDesc('$createdAt')]).then((rows) => rows.map(mapTxn));
 export const listDeposits = () => listAll(T.deposits, [Query.orderDesc('$createdAt')]).then((rows) => rows.map(mapDeposit));
 export const listPayouts = () => listAll(T.payouts, [Query.orderDesc('$createdAt')]).then((rows) => rows.map(mapPayout));

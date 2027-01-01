@@ -8,8 +8,9 @@ import { useAuth } from './authStore.js';
 import { uid } from '../utils/format.js';
 import {
   apiAddNote, apiAssignRider, apiChangeStatus, apiCreatePayout, apiCreateShipment, apiMarkPayoutPaid, apiReconcileDeposit, apiRecordDeposit,
-  apiSetPayoutStatus, apiUpdateShipment,
+  apiSetPayoutStatus, apiUpdateShipment, listRecentShipments,
 } from '../lib/api.js';
+import { bookSafely } from '../utils/booking.js';
 import { ROLE_LABELS } from '../data/config.js';
 
 const nowISO = () => new Date().toISOString();
@@ -78,9 +79,12 @@ export const useData = create(
         return out;
       }),
 
-      /** Books a shipment. The server prices it and assigns the AWB. Returns the saved shipment. */
+      /** Books a shipment. The server prices it and assigns the AWB. Returns the saved shipment. Safe when the connection drops. */
       createShipment: async (form) => {
-        const res = await apiCreateShipment(form);
+        const res = await bookSafely({
+          send: () => apiCreateShipment(form), recent: listRecentShipments, form,
+          knownIds: new Set(get().shipments.map((x) => x.id)), userId: useAuth.getState().user?.id,
+        });
         get().mergeRows(res);
         set((st) => ({ auditLog: withAudit(st, 'Shipment', 'Created', `${res.shipment.awb} booked`) }));
         return res.shipment;

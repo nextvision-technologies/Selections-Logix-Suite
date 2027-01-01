@@ -1620,7 +1620,7 @@ export function CreateShipment() {
               </div>
             )}
           </div>
-          {bookError && <ServerErrorBox error={bookError} title="The shipment was not booked" onClose={() => setBookError(null)} />}
+          {bookError && <ServerErrorBox error={bookError} title={bookError.unsure ? 'The booking is not confirmed' : 'The shipment was not booked'} onClose={() => setBookError(null)} />}
           {onePage && duplicate && (
             <Notice tone="warn">
               <Link className="font-semibold underline" to={`/shipments/${duplicate.id}`}>{duplicate.awb}</Link> was booked for this receiver in the last 30 minutes. Make sure this is not a duplicate.

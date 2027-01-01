@@ -56,12 +56,15 @@ export const storedSessionAllowed = () => getRemember() || safe(() => sessionSto
 
 // ---------------------------------------------------------------- errors
 // Rule names from the api function -> what to tell the user (most messages already read well).
+/** The browser got no answer at all (connection dropped), as opposed to the server refusing. */
+const isNetworkError = (message = '') => /Failed to fetch|NetworkError|Network request failed|Load failed/i.test(message);
+
 export function friendlyError(message = '') {
   if (/user_blocked|blocked/i.test(message)) return 'Your account is inactive. Contact the Super Admin.';
   if (/Invalid credentials/i.test(message)) return 'Email or password is incorrect.';
   if (/Rate limit/i.test(message)) return 'Too many attempts. Wait a minute and try again.';
   if (/missing scope|not authorized|unauthorized/i.test(message)) return 'You do not have permission to make this change.';
-  if (/Failed to fetch|NetworkError|Network request failed/i.test(message)) return 'Could not reach the server. Check your connection and the Appwrite platform (hostname) settings.';
+  if (isNetworkError(message)) return 'Could not reach the server. Check your internet connection and try again.';
   return message || 'Request failed';
 }
 
@@ -143,7 +146,7 @@ async function runApi(action, payload) {
   } catch (e) {
     if (e.code === 404) throw fail(`The "${API_FUNCTION}" function is not deployed. Run: npx appwrite push functions (README > Backend setup).`, { status: 404, serverMessage: e.message });
     if (e.code === 401) throw fail('Your session has expired. Please sign in again.', { status: 401, serverMessage: e.message });
-    throw fail(friendlyError(e.message), { status: e.code || null, serverMessage: e.message });
+    throw fail(friendlyError(e.message), { status: e.code || null, serverMessage: e.message, network: !e.code && isNetworkError(e.message) });
   }
   let data = null;
   try { data = exec.responseBody ? JSON.parse(exec.responseBody) : null; } catch { data = null; }
